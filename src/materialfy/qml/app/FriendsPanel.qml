@@ -62,9 +62,10 @@ SmoothFlickable {
             spacing: 8
             Label {
                 Layout.fillWidth: true
-                text: root.signedIn && root.friends.length > 0
-                      ? I18n.t("Friend activity — {0} listening", root.friends.length)
-                      : I18n.t("Friend activity")
+                // слушают сейчас — строки с треком за последние 10 минут (как точка «сейчас» в FriendRow)
+                readonly property int listening: root.friends.filter(f => (f.trackUri ?? "") !== ""
+                    && (f.timestamp ?? 0) > 0 && root.now - f.timestamp < 10 * 60 * 1000).length
+                text: listening > 0 ? I18n.t("Friend activity — {0} listening", listening) : I18n.t("Friend activity")
                 type: "titleSmall"
             }
             Item {

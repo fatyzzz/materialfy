@@ -175,9 +175,8 @@ impl SocialService {
                 match result {
                     Ok(friends) => {
                         s.friends_loaded = true;
-                        let merged = merge_buddy(&s.friends, &friends);
-                        if *s.friends != merged {
-                            s.friends = Arc::new(merged);
+                        if *s.friends != friends {
+                            s.friends = Arc::new(friends);
                         }
                     }
                     Err(error) => s.friends_error = error,
@@ -403,10 +402,6 @@ impl SocialService {
                 .bearer_auth(&token.access_token)
                 .header(reqwest::header::ACCEPT, "application/json")
                 .timeout(TIMEOUT);
-            // buddylist: платформа влияет на состав ответа; перебираем, если первая пуста
-            if path.contains("/presence-view/") {
-                request = request.header("app-platform", "WebPlayer");
-            }
             if let Ok(client_token) = session.spclient().client_token().await {
                 request = request.header("client-token", client_token);
             }
@@ -574,64 +569,41 @@ fn number(value: &Value, key: &str) -> i64 {
 
 /// `{"friends":[{timestamp, user{uri,name,imageUrl}, track{uri,name,imageUrl,album,artist,context}}]}`, newest
 /// first. None — not a buddylist answer.
-/// Панель «Активность друзей» копит последние записи: presence-view отдаёт только тех, кто слушает
-/// прямо сейчас, а официальный клиент держит строку и после того, как друг ушёл из списка (она гаснет
-/// с «2 hr ago»). Поэтому новый ответ не заменяет список, а обновляет его: кто остался — свежие данные,
-/// кто исчез — остаётся со старой записью, пока не протухнет.
-fn merge_buddy(old: &[FriendActivity], fresh: &[FriendActivity]) -> Vec<FriendActivity> {
-    let mut list: Vec<FriendActivity> = old.to_vec();
-    for friend in fresh {
-        match list.iter().position(|row| row.user_uri == friend.user_uri) {
-            Some(at) => list[at] = friend.clone(),
-            None => list.push(friend.clone()),
-        }
-    }
-    // протухшие записи уходят: панель — про последние дни, не про вечный архив
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or_default();
-    const KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
-    list.retain(|row| row.timestamp <= 0 || now_ms - row.timestamp <= KEEP_MS);
-    list.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
-    list
-}
-
 fn parse_buddylist(body: &[u8]) -> Option<Vec<FriendActivity>> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let friends = value.get("friends")?.as_array()?;
-    let mut list: Vec<FriendActivity> = friends.iter().filter_map(|friend| parse_buddy_friend(friend)).collect();
+    let mut list: Vec<FriendActivity> = friends
+        .iter()
+        .filter_map(|friend| {
+            let user_uri = text(friend, "/user/uri");
+            let track_uri = text(friend, "/track/uri");
+            // строка бывает только с контекстом (плейлист без трека) — официальный клиент её показывает
+            if user_uri.is_empty() || (track_uri.is_empty() && text(friend, "/track/context/uri").is_empty()) {
+                return None;
+            }
+            let name = Some(text(friend, "/user/name"))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| user_uri.rsplit(':').next().unwrap_or_default().to_owned());
+            Some(FriendActivity {
+                name,
+                avatar: secure(text(friend, "/user/imageUrl")),
+                track: text(friend, "/track/name"),
+                cover: secure(text(friend, "/track/imageUrl")),
+                artist: text(friend, "/track/artist/name"),
+                artist_uri: text(friend, "/track/artist/uri"),
+                album: text(friend, "/track/album/name"),
+                album_uri: text(friend, "/track/album/uri"),
+                context: text(friend, "/track/context/name"),
+                context_uri: text(friend, "/track/context/uri"),
+                timestamp: number(friend, "timestamp"),
+                is_episode: track_uri.starts_with("spotify:episode:"),
+                user_uri,
+                track_uri,
+            })
+        })
+        .collect();
     list.sort_by_key(|friend| std::cmp::Reverse(friend.timestamp));
     Some(list)
-}
-
-/// One row of the buddylist. Трека может не быть: сервер оставляет запись, где слушают только контекст
-/// (плейлист без конкретной песни), официальный клиент такие строки показывает — выбрасывать их нельзя.
-fn parse_buddy_friend(friend: &Value) -> Option<FriendActivity> {
-    let user_uri = text(friend, "/user/uri");
-    if user_uri.is_empty() {
-        return None;
-    }
-    let track_uri = text(friend, "/track/uri");
-    let name = Some(text(friend, "/user/name"))
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| user_uri.rsplit(':').next().unwrap_or_default().to_owned());
-    Some(FriendActivity {
-        name,
-        avatar: secure(text(friend, "/user/imageUrl")),
-        track: text(friend, "/track/name"),
-        cover: secure(text(friend, "/track/imageUrl")),
-        artist: text(friend, "/track/artist/name"),
-        artist_uri: text(friend, "/track/artist/uri"),
-        album: text(friend, "/track/album/name"),
-        album_uri: text(friend, "/track/album/uri"),
-        context: text(friend, "/track/context/name"),
-        context_uri: text(friend, "/track/context/uri"),
-        timestamp: number(friend, "timestamp"),
-        is_episode: track_uri.starts_with("spotify:episode:"),
-        user_uri,
-        track_uri,
-    })
 }
 
 /// A social-connect session (the answer of current / current_or_new / join, or `session` of a push).
@@ -756,7 +728,8 @@ mod tests {
            "album":{"uri":"spotify:show:2MAi0BvDc6GTFvKFPXnkCL","name":"Show"},
            "artist":{"uri":"spotify:show:2MAi0BvDc6GTFvKFPXnkCL","name":"Show"}}},
         {"timestamp":1791792000000,"user":{"uri":"spotify:user:carol","name":"Carol"},
-         "track":{"context":{"uri":"spotify:playlist:p","name":"Playlist"}}}
+         "track":{"context":{"uri":"spotify:playlist:p","name":"Playlist"}}},
+        {"timestamp":1,"user":{"uri":"spotify:user:dan","name":"Dan"}}
     ]}"#;
 
     /// Trimmed live answer of GET social-connect/v3/sessions/current (2026-10).
@@ -772,46 +745,9 @@ mod tests {
         "queue_only_mode":false,"wifi_broadcast":false,"is_paused":false}"#;
 
     #[test]
-    fn friend_activity_accumulates_between_polls() {
-        let buddylist = |uris: &[&str]| {
-            let rows: Vec<String> = uris
-                .iter()
-                .enumerate()
-                .map(|(i, uri)| {
-                    format!(
-                        r#"{{"timestamp":{},"user":{{"uri":"spotify:user:{uri}","name":"{uri}"}},
-                            "track":{{"uri":"spotify:track:t{i}","name":"T{i}"}}}}"#,
-                        1_794_000_000_000i64 + i as i64 * 60_000
-                    )
-                })
-                .collect();
-            parse_buddylist(format!(r#"{{"friends":[{}]}}"#, rows.join(",")).as_bytes()).unwrap()
-        };
-        // первый опрос: двое слушают
-        let after_a = buddylist(&["alice", "bob"]);
-        // второй: bob ушёл, carol появилась — bob остаётся в панели с последней записью
-        let after_b = merge_buddy(&after_a, &buddylist(&["alice", "carol"]));
-        let names: Vec<&str> = after_b.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["bob", "carol", "alice"], "пропавший друг остаётся со своей записью");
-        // протухшая запись выпадает: bob — последний в after_b, ему и подставляем старое время
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-            .unwrap_or_default();
-        let mut stale = after_b.clone();
-        let bob_at = stale.iter().position(|row| row.name == "bob").expect("bob is in the list");
-        stale[bob_at].timestamp = now_ms - 8 * 24 * 3600 * 1000;
-        assert!(merge_buddy(&stale, &buddylist(&["alice"])).iter().all(|row| row.name != "bob"),
-                "запись старше недели уходит");
-        // вернувшийся обновляется, а не дублируется
-        let back = merge_buddy(&after_b, &buddylist(&["alice", "carol", "bob"]));
-        assert_eq!(back.iter().filter(|row| row.name == "bob").count(), 1);
-    }
-
-    #[test]
     fn friend_activity_reads_newest_first() {
         let friends = parse_buddylist(BUDDYLIST.as_bytes()).unwrap();
-        assert_eq!(friends.len(), 3, "a context-only entry stays");
+        assert_eq!(friends.len(), 3, "a context-only entry stays, an empty one is skipped");
         let carol = &friends[0];
         assert_eq!(carol.name, "Carol");
         assert_eq!((carol.track.as_str(), carol.track_uri.as_str()), ("", ""), "nothing is playing");
