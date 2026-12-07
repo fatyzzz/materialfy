@@ -2669,6 +2669,7 @@ dependencies = [
 name = "mf-local"
 version = "0.6.1"
 dependencies = [
+ "image",
  "lofty",
  "serde",
  "serde_json",

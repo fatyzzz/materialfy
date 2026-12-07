@@ -71,6 +71,8 @@ impl FileSnapshot {
             available: true,
             // trackId пустой: лайк, тексты и меню трека Spotify к файлу не относятся
             uri: file_uri(&track.path),
+            // вшитая обложка из кэша mf-local; MPRIS и медиапанель берут её отсюда и из cover_file
+            cover: if track.cover.is_empty() { String::new() } else { file_uri(&track.cover) },
             ..TrackItem::default()
         };
         Some(PlayerSnapshot {
@@ -89,6 +91,7 @@ impl FileSnapshot {
             local: spotify.local.clone(),
             can_control: true,
             can_set_volume: true,
+            cover_file: track.cover.clone(),
             ..PlayerSnapshot::default()
         })
     }
@@ -662,7 +665,13 @@ mod tests {
     fn a_chosen_file_stands_in_for_spotify() {
         let spotify = PlayerSnapshot { volume: 0.9, is_local: false, ..PlayerSnapshot::default() };
         let mut files = FileSnapshot { volume: 0.4, playing: true, duration_ms: 4000, ..FileSnapshot::default() };
-        let track = LocalTrack { path: "/m/a.flac".into(), title: "A".into(), artist: "B".into(), ..LocalTrack::default() };
+        let track = LocalTrack {
+            path: "/m/a.flac".into(),
+            title: "A".into(),
+            artist: "B".into(),
+            cover: "/c/1.jpg".into(),
+            ..LocalTrack::default()
+        };
         files.queue = Arc::new(vec![track]);
         assert!(files.as_player(&spotify).is_none(), "nothing chosen: the player shows Spotify");
         files.index = Some(0);
@@ -670,6 +679,7 @@ mod tests {
         let track = shown.track.as_ref().unwrap();
         assert_eq!((track.title.as_str(), track.artists.as_str(), track.uri.as_str()), ("A", "B", "file:///m/a.flac"));
         assert!(track.track_id.is_empty());
+        assert_eq!((track.cover.as_str(), shown.cover_file.as_str()), ("file:///c/1.jpg", "/c/1.jpg"));
         assert!(shown.playing && shown.is_local && shown.queue.is_empty());
         assert_eq!(shown.volume, 0.4);
         assert!(Arc::ptr_eq(&shown.queue, &files.as_player(&spotify).unwrap().queue));

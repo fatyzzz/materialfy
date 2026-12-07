@@ -5,9 +5,10 @@ import Md3
 import Materialfy.Core
 import ".."
 
-// «Локальные файлы»: mp3, flac и ogg из выбранной папки. Своя очередь у плеера файлов, мимо Spotify и Connect;
-// обход папки и теги читает LocalMusic вне GUI-потока, повторный обход берёт неизменённые файлы из кэша.
-// Обложек нет: подбор по исполнителю (Covers) ушёл бы в сеть с тегами чужих файлов.
+// «Локальные файлы»: mp3, flac и ogg из выбранных папок. Своя очередь у плеера файлов, мимо Spotify и Connect;
+// обход папок и теги читает LocalMusic вне GUI-потока, повторный обход берёт неизменённые файлы из кэша.
+// Обложки — только вшитые в сами файлы (mf-local пережимает их в кэш); подбор по исполнителю (Covers) ушёл бы
+// в сеть с тегами чужих файлов.
 Item {
     id: page
 
@@ -16,7 +17,7 @@ Item {
     readonly property var tracks: LocalMusic.tracks
     readonly property int count: tracks ? tracks.count : 0
     // nofolder | missing | scanning | empty | list
-    readonly property string view: LocalMusic.folder === "" ? "nofolder"
+    readonly property string view: LocalMusic.folders.length === 0 ? "nofolder"
                                  : LocalMusic.missing ? "missing"
                                  : count > 0 ? "list"
                                  : LocalMusic.scanning ? "scanning" : "empty"
@@ -29,7 +30,7 @@ Item {
     FolderDialog {
         id: folderDialog
         title: I18n.t("Choose a music folder")
-        onAccepted: LocalMusic.setFolder(selectedFolder.toString())
+        onAccepted: LocalMusic.addFolder(selectedFolder.toString())
     }
 
     ListView {
@@ -61,11 +62,46 @@ Item {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: LocalMusic.folder !== ""
-                    text: page.count > 0 ? I18n.n(page.count, "{0} track", "{0} tracks") + " · " + LocalMusic.folder
-                                         : LocalMusic.folder
+                    visible: page.count > 0
+                    text: I18n.n(page.count, "{0} track", "{0} tracks")
                     type: "bodyLarge"
                     color: Theme.fgSurfaceVariant
+                }
+            }
+
+            // выбранные папки: строка на каждую, «×» убирает её из списка (файлы на диске не трогаются)
+            ColumnLayout {
+                visible: LocalMusic.folders.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 4
+                spacing: 0
+                Repeater {
+                    model: LocalMusic.folders
+                    delegate: RowLayout {
+                        id: folderRow
+                        required property string modelData
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Icon {
+                            name: "folder_open"
+                            size: 20
+                            color: Theme.fgSurfaceVariant
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: folderRow.modelData
+                            type: "bodyMedium"
+                            color: Theme.fgSurfaceVariant
+                            elide: Text.ElideMiddle
+                        }
+                        IconButton {
+                            icon: "close"
+                            size: "xs"
+                            Accessible.name: I18n.t("Remove folder")
+                            onClicked: LocalMusic.removeFolder(folderRow.modelData)
+                        }
+                    }
                 }
             }
 
@@ -83,8 +119,8 @@ Item {
                     onClicked: LocalMusic.play(0)
                 }
                 Button {
-                    text: I18n.t("Change folder")
-                    icon: "folder_open"
+                    text: I18n.t("Add folder")
+                    icon: "add"
                     style: "tonal"
                     size: "m"
                     onClicked: folderDialog.open()
@@ -150,12 +186,21 @@ Item {
                 Item {
                     Layout.preferredWidth: 48
                     Layout.preferredHeight: 48
+                    // вшитая в файл обложка (file:// из кэша); без неё — заглушка с нотой
+                    MorphImage {
+                        anchors.fill: parent
+                        visible: row.model.cover !== ""
+                        source: row.model.cover
+                        shape: row.current ? "cookie9" : "softSquare"
+                    }
                     MorphShape {
                         anchors.fill: parent
+                        visible: row.model.cover === ""
                         shape: row.current ? "cookie9" : "softSquare"
                         color: row.current ? Theme.primaryContainer : Theme.surfaceContainerHighest
                     }
                     Icon {
+                        visible: row.model.cover === ""
                         anchors.centerIn: parent
                         name: row.current && Player.playing ? "graphic_eq" : "music_note"
                         size: 22
@@ -232,7 +277,7 @@ Item {
                 text: page.view === "nofolder" ? I18n.t("Choose a folder with mp3, flac or ogg files. They play here, apart from your Spotify queue")
                     : page.view === "missing" ? I18n.t("It was moved, renamed or is on a drive that isn’t connected")
                     : I18n.t("Only mp3, flac and ogg files are shown, from this folder and the ones inside it")
-                // у пустой папки «Сменить папку» и «Обновить» уже в шапке
+                // у пустой папки «Добавить папку» и «Обновить» уже в шапке
                 actionText: page.view === "missing" ? I18n.t("Choose another folder")
                           : page.view === "nofolder" ? I18n.t("Choose folder") : ""
                 actionIcon: "folder_open"
