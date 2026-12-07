@@ -34,20 +34,60 @@ fn headless() -> Core {
     core
 }
 
+#[test]
+fn dj_start_ignores_track_offsets_shuffle_and_repeat() {
+    let mut core = headless();
+    core.local.connected = true;
+    core.shuffle_wanted = true;
+    core.local.repeat = RepeatMode::Track;
+    core.play_context(PlayContext::with_uri("playlist", md3_model::context::DJ_URI), Some("spotify:track:spoiler".into()), Some(true));
+    let commands = engine_commands(&mut core);
+    let load = commands.iter().find_map(|cmd| match cmd { PlayerCommand::Load(load) => Some(load), _ => None }).expect("DJ load");
+    assert_eq!(load.context_uri.as_deref(), Some(md3_model::context::DJ_URI));
+    assert!(load.offset_uri.is_none());
+    assert!(load.offset_index.is_none());
+    assert_eq!(load.shuffle, Some(false));
+    assert_eq!(load.repeat, Some(RepeatMode::Off));
+    assert!(!core.shuffle_wanted);
+    assert_eq!(core.shown_context().kind, "dj");
+}
+
+#[test]
+fn restored_dj_context_overrides_a_stale_playlist_label() {
+    let mut core = headless();
+    playing(&mut core, "spotify:track:current");
+    let stale = PlayContext { kind: "playlist".into(), context_uri: Some(md3_model::context::DJ_URI.into()), title: "Old playlist".into(), cover: String::new() };
+    core.local.connected = true;
+    core.play_context(stale, None, None);
+    let shown = core.shown_context();
+    assert_eq!(shown.kind, "dj");
+    assert_eq!(shown.title, "DJ");
+}
+
 fn playing(core: &mut Core, uri: &str) {
     core.local.track = local_track(uri);
     core.local.playback = Playback::Playing;
 }
 
 fn loaded_queue(core: &mut Core, current: &str, next: &[&str]) {
-    let fetched = FetchedQueue { current: Some(song(current)), next: next.iter().map(|uri| song(uri)).collect(), context: None };
+    let fetched = FetchedQueue {
+        current: Some(song(current)),
+        next: next.iter().map(|uri| song(uri)).collect(),
+        context: None,
+        recommended: Vec::new(),
+    };
     let current = fetched.current.clone().map(|track| QItem { uid: 1000, track });
     let next = fetched.next.iter().enumerate().map(|(i, track)| QItem { uid: 1001 + i as u64, track: track.clone() });
     core.queue = Some(QueueData { current, next: next.collect() });
 }
 
 fn fetched(current: &str, next: &[&str]) -> FetchedQueue {
-    FetchedQueue { current: Some(song(current)), next: next.iter().map(|uri| song(uri)).collect(), context: None }
+    FetchedQueue {
+        current: Some(song(current)),
+        next: next.iter().map(|uri| song(uri)).collect(),
+        context: None,
+        recommended: Vec::new(),
+    }
 }
 
 fn queue_uris(core: &Core) -> (Option<String>, Vec<String>) {
@@ -128,6 +168,32 @@ fn remote_snapshot(device: &str, uri: &str, is_playing: bool) -> RemoteSnapshot 
         },
         received_at: Instant::now(),
     }
+}
+
+/// Другое устройство забрало трек: прослушивание здесь закрывается сразу, недоигранным.
+#[test]
+fn a_takeover_ends_the_local_play_at_once_and_unfinished() {
+    let mut core = headless();
+    playing(&mut core, "spotify:track:a");
+    core.local.position_ms = 30_000;
+    core.on_now_playing_changed();
+    core.take_effects();
+    core.local.playback = Playback::Stopped;
+    core.remote = Some(remote_snapshot("phone", "spotify:track:a", true));
+    core.tick();
+    let ended: Vec<TrackEndedLite> = core
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Ended(ended) => Some(*ended),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended.len(), 1, "the play ends once, at the takeover");
+    assert!(ended[0].local && !ended[0].natural);
+    assert!(ended[0].played < 1.0);
+    core.tick();
+    assert!(!core.take_effects().iter().any(|effect| matches!(effect, Effect::Ended(_))));
 }
 
 // ---- Next и намерения ----------------------------------------------------------------------------
@@ -495,6 +561,34 @@ fn a_refused_audio_key_reconnects_the_session() {
     again.error = Some(crate::engine::player::AUDIO_KEY_REFUSED.into());
     core.handle_local(again);
     assert!(!core.take_effects().iter().any(|effect| matches!(effect, Effect::Reconnect)), "not twice in 30 s");
+}
+
+/// Ключ не выдан и после переподключения — говорим, что дело в аккаунте; сыгравший трек сбрасывает счёт.
+#[test]
+fn a_key_refused_again_after_a_reconnect_blames_the_account() {
+    let mut core = headless();
+    playing(&mut core, "spotify:track:honey");
+    let refuse = |core: &mut Core| {
+        let mut ok = core.local.clone();
+        ok.error = None;
+        ok.playback = Playback::Paused;
+        core.handle_local(ok.clone());
+        ok.error = Some(crate::engine::player::AUDIO_KEY_REFUSED.into());
+        core.handle_local(ok);
+        core.last_unavailable_reconnect = None; // как будто прошло 30 с
+        let shown = notices(core);
+        core.take_effects();
+        shown
+    };
+    let reconnecting = mf_i18n::t("Spotify audio dropped out. Reconnecting playback…");
+    assert!(refuse(&mut core).contains(&reconnecting));
+    assert!(refuse(&mut core).contains(&mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT)));
+    let mut played = core.local.clone();
+    played.error = None;
+    played.playback = Playback::Playing;
+    core.handle_local(played);
+    core.take_effects();
+    assert!(refuse(&mut core).contains(&reconnecting), "a track that played resets the count");
 }
 
 /// Три «недоступно» за 20 с — тоже переподключение (по тексту, который движок пишет на самом деле).
@@ -1574,6 +1668,44 @@ fn a_shuffled_list_play_switches_shuffle_on_after_loading_straight() {
 }
 
 #[test]
+fn smart_shuffle_reloads_the_playlist_with_recommendations_and_back() {
+    let mut core = headless();
+    core.local.connected = true;
+    core.play_context(PlayContext::with_uri("playlist", "spotify:playlist:p"), Some("spotify:track:a".into()), None);
+    playing(&mut core, "spotify:track:a");
+    let _ = engine_commands(&mut core);
+    assert!(core.smart_shuffle_available());
+
+    core.set_smart_shuffle(true);
+    assert!(core.smart_shuffle() && core.shuffle_wanted);
+    assert!(matches!(
+        engine_commands(&mut core).as_slice(),
+        [PlayerCommand::Load(load)] if load.context_uri.as_deref() == Some("spotify:playlist:p?spotify-apply-lenses=enhance")
+            && load.offset_uri.as_deref() == Some("spotify:track:a")
+            && load.shuffle == Some(true)
+    ));
+
+    // играет рекомендация: в обычном плейлисте её нет — с начала
+    playing(&mut core, "spotify:track:rec");
+    core.age_intent(Duration::from_secs(60));
+    let mut queue = fetched("spotify:track:rec", &["spotify:track:b"]);
+    queue.recommended = vec!["spotify:track:rec".into()];
+    answer_latest(&mut core, Ok(queue));
+    assert!(core.queue_rows()[0].recommended);
+    core.set_shuffle(false);
+    assert!(!core.smart_shuffle() && !core.smart_wanted);
+    assert!(matches!(
+        engine_commands(&mut core).as_slice(),
+        [PlayerCommand::Load(load)] if load.context_uri.as_deref() == Some("spotify:playlist:p")
+            && load.offset_uri.is_none()
+            && load.shuffle.is_none()
+    ));
+
+    core.play_context(PlayContext::with_uri("album", "spotify:album:x"), None, None);
+    assert!(!core.smart_shuffle_available());
+}
+
+#[test]
 fn one_song_is_loaded_as_a_context() {
     let one = local_load(&PlayRequest::tracks(vec!["spotify:track:a".into()]), false);
     assert_eq!(one.context_uri.as_deref(), Some("spotify:track:a"));
@@ -1888,7 +2020,7 @@ fn a_shuffled_play_does_not_start_at_track_one() {
     items[5].available = false;
     let mut starts = std::collections::HashSet::new();
     for _ in 0..40 {
-        core.shuffle_from(items.clone(), PlayContext::with_uri("playlist", "spotify:playlist:p"));
+        core.shuffle_from(items.clone(), PlayContext::with_uri("playlist", "spotify:playlist:p"), false);
         for command in engine_commands(&mut core) {
             if let PlayerCommand::Load(load) = command {
                 let start = load.offset_uri.expect("the start is named");
@@ -1991,6 +2123,57 @@ fn a_transfer_is_confirmed_by_a_poll_of_the_new_device() {
     core.handle_api(ApiReply::Playback { seq, result: Ok(Some(state)) });
     assert!(!core.transferring());
     assert_eq!(core.target(), Target::Remote(Some("speaker".into())));
+}
+
+#[test]
+fn a_remote_track_without_data_takes_the_known_one() {
+    let mut core = headless();
+    core.remember(&TrackItem {
+        cover: "https://i.scdn.co/image/c".into(),
+        artists: "Daft Punk".into(),
+        ..named("spotify:track:a", "One More Time")
+    });
+    core.poll_remote();
+    let mut state = remote_snapshot("pc", "spotify:track:a", true).state;
+    state.item.as_mut().unwrap().duration_ms = 320_000;
+    core.handle_api(ApiReply::Playback { seq: core.remote_poll_seq, result: Ok(Some(state)) });
+    let now = core.now_playing().expect("the remote track is shown");
+    assert_eq!((now.track.title.as_str(), now.track.artists.as_str()), ("One More Time", "Daft Punk"));
+    assert_eq!(now.track.cover, "https://i.scdn.co/image/c");
+    assert_eq!(now.track.duration_ms, 320_000);
+}
+
+#[test]
+fn a_cluster_rows_metadata_names_the_track_when_the_session_cannot() {
+    use librespot_protocol::player::ProvidedTrack;
+
+    use super::connect::provided_item;
+
+    let mut track = ProvidedTrack { uri: "spotify:track:t1".into(), ..Default::default() };
+    // librespot-хозяин без метаданных — названия нет, остаётся запрос к сессии/Web API
+    assert_eq!(provided_item(&track, 200_000), None);
+    for (key, value) in [
+        ("title", "Harder, Better"),
+        ("artist_name", "Daft Punk"),
+        ("artist_uri", "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi"),
+        ("album_title", "Discovery"),
+        ("album_uri", "spotify:album:2noRn2Aes5aoNVsU6iWThc"),
+        ("image_url", "spotify:image:ab67616d00001e02"),
+        ("image_large_url", "https://i.scdn.co/image/ab67616d0000b273"),
+    ] {
+        track.metadata.insert(key.into(), value.into());
+    }
+    let item = provided_item(&track, 200_000).expect("the row names the track");
+    assert_eq!((item.title.as_str(), item.artists.as_str(), item.album.as_str()), ("Harder, Better", "Daft Punk", "Discovery"));
+    assert_eq!((item.track_id.as_str(), item.uri.as_str()), ("t1", "spotify:track:t1"));
+    assert_eq!(item.album_id, "2noRn2Aes5aoNVsU6iWThc");
+    assert_eq!(item.artist_refs[0].id, "4tZwfgrHOc3mvqYlEYSvVi");
+    assert_eq!(item.cover, "https://i.scdn.co/image/ab67616d00001e02");
+    assert_eq!(item.cover_large, "https://i.scdn.co/image/ab67616d0000b273");
+    assert_eq!(item.duration_ms, 200_000);
+    // пустое название не считается
+    track.metadata.insert("title".into(), "  ".into());
+    assert_eq!(provided_item(&track, 0), None);
 }
 
 #[test]
@@ -2431,7 +2614,7 @@ mod actor {
             let (events, receiver_events) = broadcast::channel(1024);
             let web = Arc::new(FakeWeb::default());
             *web.queue.lock().unwrap() =
-                Some(FetchedQueue { current: Some(song("spotify:track:a")), next: vec![song("spotify:track:ctx")], context: None });
+                Some(FetchedQueue { current: Some(song("spotify:track:a")), next: vec![song("spotify:track:ctx")], context: None, recommended: Vec::new() });
             let actor =
                 Actor::new(
                     Core::new(0.5, false),
@@ -2492,6 +2675,17 @@ mod actor {
     }
 
     #[tokio::test]
+    async fn quitting_ends_the_song_still_playing() {
+        let mut rig = Rig::new();
+        rig.ready().await;
+        rig.playing("spotify:track:a", 1).await;
+        let ended = rig.actor.shutdown().expect("the open play ends on quit");
+        assert_eq!(ended.track.uri, "spotify:track:a");
+        assert!(ended.local);
+        assert!(rig.actor.shutdown().is_none(), "a play ends once");
+    }
+
+    #[tokio::test]
     async fn the_snapshot_and_its_events_follow_playback() {
         let mut rig = Rig::new();
         rig.ready().await;
@@ -2547,4 +2741,81 @@ fn pausing_during_a_switch_is_a_pause() {
     core.play_items(vec![named("spotify:track:a", "A"), named("spotify:track:new", "New")], 1, PlayContext::new("search"));
     core.toggle_play();
     assert!(!core.believed_playing());
+}
+
+/// Состояние движка: играет `uri` с названием `title` (новая загрузка трека).
+fn reported(core: &Core, uri: &str, title: &str) -> LocalState {
+    let mut state = core.local.clone();
+    state.track = Some(LocalTrack { uri: uri.into(), title: title.into(), ..Default::default() });
+    state.playback = Playback::Playing;
+    state.loading = false;
+    state.track_sequence += 1;
+    state
+}
+
+#[test]
+fn switching_smart_shuffle_keeps_the_playing_track_when_the_reload_lands_on_another_row() {
+    let mut core = headless();
+    core.local.connected = true;
+    core.play_context(PlayContext::with_uri("playlist", "spotify:playlist:p"), Some("spotify:track:a".into()), None);
+    core.handle_local(reported(&core, "spotify:track:a", "Song A"));
+    core.age_intent(Duration::from_secs(60));
+    let _ = engine_commands(&mut core);
+
+    core.set_smart_shuffle(true);
+    let _ = engine_commands(&mut core);
+    // librespot не нашёл строку в контексте с рекомендациями и начал с первой
+    core.handle_local(reported(&core, "spotify:track:first", "Another song"));
+    assert!(matches!(
+        engine_commands(&mut core).as_slice(),
+        [PlayerCommand::Load(load)] if load.context_uri.as_deref() == Some("spotify:playlist:p?spotify-apply-lenses=enhance")
+            && load.offset_uri.as_deref() == Some("spotify:track:a")
+    ));
+
+    // вторая попытка тоже мимо: больше не перезагружаем
+    core.handle_local(reported(&core, "spotify:track:first", "Another song"));
+    assert!(engine_commands(&mut core).is_empty());
+}
+
+/// Настоящий порядок событий librespot: Loading, TrackChanged ещё в загрузке, потом Playing.
+#[test]
+fn a_smart_shuffle_retry_fires_in_librespots_real_event_order() {
+    let mut core = headless();
+    core.local.connected = true;
+    core.play_context(PlayContext::with_uri("playlist", "spotify:playlist:p"), Some("spotify:track:a".into()), None);
+    core.handle_local(reported(&core, "spotify:track:a", "Song A"));
+    core.age_intent(Duration::from_secs(60));
+    let _ = engine_commands(&mut core);
+
+    core.set_smart_shuffle(true);
+    let _ = engine_commands(&mut core);
+    let mut loading = core.local.clone();
+    loading.loading = true;
+    core.handle_local(loading);
+    let mut changed = reported(&core, "spotify:track:first", "Another song");
+    changed.loading = true;
+    core.handle_local(changed);
+    assert!(engine_commands(&mut core).is_empty(), "not while still loading");
+    let mut settled = core.local.clone();
+    settled.loading = false;
+    core.handle_local(settled);
+    assert!(matches!(
+        engine_commands(&mut core).as_slice(),
+        [PlayerCommand::Load(load)] if load.offset_uri.as_deref() == Some("spotify:track:a")
+    ));
+}
+
+#[test]
+fn a_smart_shuffle_reload_onto_a_relinked_version_of_the_same_song_is_not_retried() {
+    let mut core = headless();
+    core.local.connected = true;
+    core.play_context(PlayContext::with_uri("playlist", "spotify:playlist:p"), Some("spotify:track:a".into()), None);
+    core.handle_local(reported(&core, "spotify:track:a", "Song A"));
+    core.age_intent(Duration::from_secs(60));
+    let _ = engine_commands(&mut core);
+
+    core.set_smart_shuffle(true);
+    let _ = engine_commands(&mut core);
+    core.handle_local(reported(&core, "spotify:track:a-relinked", "Song A"));
+    assert!(engine_commands(&mut core).is_empty());
 }

@@ -84,12 +84,23 @@ Item {
             checkable: !Player.isEpisode
             autoToggle: false
             checked: !Player.isEpisode && Player.shuffle
-            enabled: Player.hasTrack && (Player.isEpisode || Player.source !== "radio")
+            // у локального файла (trackId пустой) нет перемешивания и повтора
+            enabled: Player.hasTrack && (Player.isEpisode || (Player.source !== "radio" && Player.trackId !== ""))
             onClicked: {
                 if (Player.isEpisode)
                     Player.seekRelative(-10000)
                 else
-                    Player.shuffle = !Player.shuffle
+                    Player.cycleShuffle()
+            }
+            // Smart Shuffle — искра вместо кончика стрелки, как у Spotify (подложка цвета кнопки прячет кончик)
+            Rectangle {
+                visible: !Player.isEpisode && Player.smartShuffle
+                width: parent.iconSize * 0.6; height: width; radius: width / 2
+                color: parent.containerColor
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: parent.iconSize * 0.42
+                anchors.verticalCenterOffset: -parent.iconSize * 0.42
+                Icon { anchors.centerIn: parent; name: "auto_awesome"; size: parent.width * 0.85; fill: 1; color: parent.parent.iconColor }
             }
         } }
         IconButton { icon: "skip_previous"; iconColor: Theme.fgSurface; enabled: Player.hasTrack; onClicked: Player.previous() }
@@ -112,7 +123,7 @@ Item {
             checkable: !Player.isEpisode
             autoToggle: false
             checked: !Player.isEpisode && Player.repeat !== "off"
-            enabled: Player.hasTrack
+            enabled: Player.hasTrack && (Player.isEpisode || Player.trackId !== "")
             onClicked: Player.isEpisode ? Player.seekRelative(30000) : Player.cycleRepeat()
         } }
 
@@ -303,7 +314,8 @@ Item {
             iconSize: 30
             iconWeight: 700
             iconColor: enabled ? Theme.fgSurface : Qt.alpha(Theme.fgSurface, Theme.stateLayer.disabledContent)
-            enabled: Player.hasTrack
+            // у локального файла trackId пустой: меню трека Spotify к нему не относится
+            enabled: Player.hasTrack && Player.trackId !== ""
             onClicked: {
                 const p = miniMore.mapToItem(null, 0, 0)
                 Catalog.requestTrackMenuAt(Player.track, p.x, p.y, miniMore.width, miniMore.height)

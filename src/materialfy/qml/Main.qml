@@ -323,6 +323,7 @@ Window {
                             library: Qt.resolvedUrl("app/pages/LibraryPage.qml"),
                             folder: Qt.resolvedUrl("app/pages/FolderPage.qml"),
                             liked: Qt.resolvedUrl("app/pages/LikedPage.qml"),
+                            local: Qt.resolvedUrl("app/pages/LocalPage.qml"),
                             playlist: Qt.resolvedUrl("app/pages/PlaylistPage.qml"),
                             album: Qt.resolvedUrl("app/pages/AlbumPage.qml"),
                             artist: Qt.resolvedUrl("app/pages/ArtistPage.qml"),
@@ -330,6 +331,7 @@ Window {
                             episode: Qt.resolvedUrl("app/pages/EpisodePage.qml"),
                             radio: Qt.resolvedUrl("app/pages/RadioPage.qml"),
                             releases: Qt.resolvedUrl("app/pages/ReleasesPage.qml"),
+                            recents: Qt.resolvedUrl("app/pages/RecentsPage.qml"),
                             settings: Qt.resolvedUrl("app/pages/SettingsPage.qml"),
                             account: Qt.resolvedUrl("app/pages/AccountPage.qml"),
                             playback: Qt.resolvedUrl("app/pages/PlaybackSetupPage.qml")
@@ -477,7 +479,7 @@ Window {
     Binding {
         target: Player
         property: "levelsWanted"
-        value: nowPlaying.wantsLevels || (islandWindow.object !== null && islandWindow.object.wantsLevels)
+        value: nowPlaying.wantsLevels || win._islandWantsLevels
             || (taskbarWindow.object !== null && taskbarWindow.object.wantsLevels)
     }
 
@@ -505,6 +507,16 @@ Window {
         const count = screens ? screens.length : 1
         // macOS: на всех экранах, а покажется только тот, где есть вырез (FloatingIsland.qml)
         return win.screenIndicesFromSetting(Qt.platform.os === "osx" ? "all" : Settings.floatingIslandScreens, count)
+    }
+
+    // островков по одному на монитор: object — только первый, а виден (и рисует полоски) может быть другой
+    readonly property bool _islandWantsLevels: {
+        for (let i = 0; i < islandWindow.count; ++i) {
+            const island = islandWindow.objectAt(i)
+            if (island && island.wantsLevels)
+                return true
+        }
+        return false
     }
 
     readonly property var activeTaskbarScreens: {
@@ -582,7 +594,7 @@ Window {
             // поиск по ссылке при уже открытом поиске — тот же экран с новым запросом
             const page = router.currentItem
             if (name === "search" && router.currentName === "search" && page && page.showQuery)
-                page.showQuery(Catalog.searchQuery)
+                page.showQuery(props.initialQuery ?? Catalog.searchQuery)
             else
                 router.push(name, props)
         }

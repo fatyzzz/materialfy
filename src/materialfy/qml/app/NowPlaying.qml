@@ -56,6 +56,30 @@ Item {
     readonly property bool animating: revealAnim.running
     readonly property Item coverItem: bigCover
 
+    // ссылка на Canvas текущего трека ("" — нет); спрашиваем, только пока плеер открыт
+    property string canvasUrl: ""
+    function _askCanvas() {
+        canvasUrl = ""
+        if (open && Settings.canvas && Player.trackId !== "" && !Player.isEpisode)
+            Catalog.requestCanvas(Player.trackId)
+    }
+    onOpenChanged: _askCanvas()
+    Connections {
+        target: Settings
+        function onCanvasChanged() { root._askCanvas() }
+    }
+    Connections {
+        target: Player
+        function onTrackChanged() { root._askCanvas() }
+    }
+    Connections {
+        target: Catalog
+        function onCanvasReady(trackId, url) {
+            if (trackId === Player.trackId)
+                root.canvasUrl = url
+        }
+    }
+
     readonly property var _windowShapes: ["cookie9", "cookie12", "cookie7", "flower8", "flower6", "clover4", "sunny", "cookie6"]
     readonly property real _split: 0.45
     // reduced motion: без растущей фигуры — экран сразу во весь размер и проявляется затуханием
@@ -157,10 +181,21 @@ Item {
             followTheme: Settings.accentFromCover
             running: root.visible && Player.playing
         }
+        // Canvas трека, как в телефоне: видео поверх размытой обложки (вуаль над ним — тоньше)
+        Loader {
+            id: canvas
+            anchors.fill: parent
+            active: root.open && root.canvasUrl !== "" && Settings.canvas && !Theme.lowPower && !Theme.reducedMotion
+            source: "CanvasVideo.qml"
+            onLoaded: item.source = Qt.binding(() => root.canvasUrl)
+        }
+        Binding { target: canvas.item; property: "running"; value: Player.playing && !Theme.calm; when: canvas.status === Loader.Ready }
+        Binding { target: canvas.item; property: "strength"; value: Settings.canvasOpacity; when: canvas.status === Loader.Ready }
         Rectangle {
             anchors.fill: parent
             color: Theme.surface
-            opacity: Theme.dark ? 0.62 : 0.55
+            opacity: canvas.item && canvas.item.ready ? (Theme.dark ? 0.35 : 0.3) : (Theme.dark ? 0.62 : 0.55)
+            Behavior on opacity { NumberAnimation { duration: Theme.motion.effectsDefault } }
         }
 
         // Блокирует клики по приложению под плеером
@@ -428,13 +463,24 @@ Item {
                     IconButton {
                         icon: Player.isEpisode ? "replay_10" : "shuffle"; size: "m"
                         checkable: !Player.isEpisode; autoToggle: false; checked: !Player.isEpisode && Player.shuffle
-                        enabled: Player.isEpisode || Player.source !== "radio"
+                        // у локального файла (trackId пустой) нет перемешивания и повтора
+                        enabled: Player.isEpisode || (Player.source !== "radio" && Player.trackId !== "")
                         style: checked ? "tonal" : "standard"
                         onClicked: {
                             if (Player.isEpisode)
                                 Player.seekRelative(-10000)
                             else
-                                Player.shuffle = !Player.shuffle
+                                Player.cycleShuffle()
+                        }
+                        // Smart Shuffle — искра вместо кончика стрелки, как у Spotify (подложка цвета кнопки прячет кончик)
+                        Rectangle {
+                            visible: !Player.isEpisode && Player.smartShuffle
+                            width: parent.iconSize * 0.6; height: width; radius: width / 2
+                            color: parent.containerColor
+                            anchors.centerIn: parent
+                            anchors.horizontalCenterOffset: parent.iconSize * 0.42
+                            anchors.verticalCenterOffset: -parent.iconSize * 0.42
+                            Icon { anchors.centerIn: parent; name: "auto_awesome"; size: parent.width * 0.85; fill: 1; color: parent.parent.iconColor }
                         }
                     }
                     IconButton { icon: "skip_previous"; size: "m"; iconColor: Theme.fgSurface; onClicked: Player.previous() }
@@ -451,6 +497,7 @@ Item {
                     IconButton {
                         icon: Player.isEpisode ? "forward_30" : Player.repeat === "one" ? "repeat_one" : "repeat"; size: "m"
                         checkable: !Player.isEpisode; autoToggle: false; checked: !Player.isEpisode && Player.repeat !== "off"
+                        enabled: Player.isEpisode || Player.trackId !== ""
                         style: checked ? "tonal" : "standard"
                         onClicked: Player.isEpisode ? Player.seekRelative(30000) : Player.cycleRepeat()
                     }
@@ -509,7 +556,8 @@ Item {
                         icon: "more_horiz"
                         iconSize: 30
                         iconWeight: 700
-                        enabled: Player.hasTrack
+                        // у локального файла trackId пустой: меню трека Spotify к нему не относится
+                        enabled: Player.hasTrack && Player.trackId !== ""
                         onClicked: {
                             const p = bigMore.mapToItem(null, 0, 0)
                             Catalog.requestTrackMenuAt(Player.track, p.x, p.y, bigMore.width, bigMore.height)

@@ -14,10 +14,10 @@ use cxx::UniquePtr;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList, QVariant};
 use md3_model::{DeviceItem, PlayContext, QueueRow, TrackItem};
-use sf_player::{LocalPlayback, PlayerEvent, PlayerSnapshot, Repeat};
+use sf_player::{FileSnapshot, LocalPlayback, PlayerEvent, PlayerSnapshot, Repeat};
 use mf_platform::{SettingKey, SettingValue};
 
-use super::{Delivery, forward_events, held, model_ptr, string_list, to_qmap, track_from_map, with_model};
+use super::{Delivery, forward_events, forward_watch, held, model_ptr, string_list, to_qmap, track_from_map, with_model};
 use crate::context::ctx;
 use crate::models::{DictListModel, ModelKind, to_row, to_rows};
 use crate::qt::{QVariantMap, json_to_qvariantmap};
@@ -54,6 +54,9 @@ pub mod qobject {
         #[qproperty(f64, position, READ, NOTIFY = position_changed)]
         #[qproperty(f64, volume, READ, WRITE = set_volume, NOTIFY = volume_changed)]
         #[qproperty(bool, shuffle, READ, WRITE = set_shuffle, NOTIFY = mode_changed)]
+        /// Smart Shuffle: перемешивание с рекомендациями Spotify (shuffle при этом тоже true)
+        #[qproperty(bool, smart_shuffle, cxx_name = "smartShuffle", READ, WRITE = set_smart_shuffle, NOTIFY = mode_changed)]
+        #[qproperty(bool, smart_shuffle_available, cxx_name = "smartShuffleAvailable", READ, NOTIFY = mode_changed)]
         #[qproperty(QString, repeat, READ, WRITE = set_repeat, NOTIFY = mode_changed)]
         #[qproperty(*mut QObject, queue, READ = queue_ptr, CONSTANT)]
         #[qproperty(i32, current_index, cxx_name = "currentIndex", READ, NOTIFY = queue_changed)]
@@ -84,6 +87,7 @@ pub mod qobject {
         fn queue_ptr(self: &Player) -> *mut QObject;
         fn set_volume(self: Pin<&mut Player>, value: f64);
         fn set_shuffle(self: Pin<&mut Player>, value: bool);
+        fn set_smart_shuffle(self: Pin<&mut Player>, value: bool);
         fn set_repeat(self: Pin<&mut Player>, value: QString);
         fn set_levels_wanted(self: Pin<&mut Player>, value: bool);
 
@@ -129,6 +133,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "shuffleFrom"]
         unsafe fn shuffle_from(self: Pin<&mut Player>, model: *mut QObject);
+        /// То же, но сразу Smart Shuffle (плейлист на этом ПК).
+        #[qinvokable]
+        #[cxx_name = "smartShuffleFrom"]
+        unsafe fn smart_shuffle_from(self: Pin<&mut Player>, model: *mut QObject);
         #[qinvokable]
         #[cxx_name = "playIndex"]
         fn play_index(self: &Player, index: i32);
@@ -153,6 +161,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "cycleRepeat"]
         fn cycle_repeat(self: Pin<&mut Player>);
+        /// Кнопка перемешивания: выкл → перемешивание → Smart Shuffle (где доступен) → выкл.
+        #[qinvokable]
+        #[cxx_name = "cycleShuffle"]
+        fn cycle_shuffle(self: Pin<&mut Player>);
         /// ±мс от текущей позиции (выпуски: −10000 / +30000).
         #[qinvokable]
         #[cxx_name = "seekRelative"]
@@ -234,6 +246,8 @@ pub struct PlayerRust {
     position: f64,
     volume: f64,
     shuffle: bool,
+    smart_shuffle: bool,
+    smart_shuffle_available: bool,
     repeat: QString,
     queue: UniquePtr<DictListModel>,
     current_index: i32,
@@ -297,6 +311,8 @@ impl Default for PlayerRust {
             position: 0.0,
             volume: 0.0,
             shuffle: false,
+            smart_shuffle: false,
+            smart_shuffle_available: false,
             repeat: QString::from(Repeat::Off.as_str()),
             queue: DictListModel::create(ModelKind::Queue),
             current_index: -1,
@@ -333,6 +349,17 @@ impl Default for PlayerRust {
             device_item: None,
         }
     }
+}
+
+/// Что показывать: выбранный локальный файл (своя маленькая очередь, sf_player::local_files) или Spotify.
+fn shown_snapshot() -> PlayerSnapshot {
+    let spotify = ctx().services.player.snapshot();
+    ctx().services.files.snapshot().as_player(&spotify).unwrap_or(spotify)
+}
+
+/// Кнопки плеера управляют файлом, пока он на экране.
+fn file_shown() -> bool {
+    ctx().services.files.snapshot().index.is_some()
 }
 
 /// Пауза перед записью громкости в настройки.
@@ -387,7 +414,14 @@ impl qobject::Player {
         this.volume_save += 1;
         let generation = this.volume_save;
         self.as_mut().volume_changed();
-        ctx().services.player.set_volume(value);
+        // громкость приложения одна: файл и Spotify на этом ПК звучат на ней; чужое устройство Connect не трогаем
+        let spotify = ctx().services.player.snapshot();
+        if file_shown() {
+            ctx().services.files.set_volume(value);
+        }
+        if !file_shown() || spotify.is_local || spotify.device.is_none() {
+            ctx().services.player.set_volume(value);
+        }
         self.schedule_volume_save(generation);
     }
 
@@ -407,7 +441,7 @@ impl qobject::Player {
             return;
         }
         self.as_mut().rust_mut().stale = None;
-        let s = ctx().services.player.snapshot();
+        let s = shown_snapshot();
         self.as_mut().sync(&s, false);
     }
 
@@ -427,15 +461,47 @@ impl qobject::Player {
     }
 
     fn set_shuffle(mut self: Pin<&mut Self>, value: bool) {
+        // у файлов своя очередь без перемешивания и повтора: режимы Spotify отсюда не трогаем
+        if file_shown() {
+            return;
+        }
         if value == self.shuffle {
             return;
         }
         let mut this = self.as_mut().rust_mut();
         this.shuffle = value;
+        this.smart_shuffle = false;
         this.stale = None;
         this.mode_set_at = Some(Instant::now());
         self.mode_changed();
         ctx().services.player.set_shuffle(value);
+    }
+
+    /// Smart Shuffle включает и перемешивание; выключение оставляет обычное перемешивание.
+    fn set_smart_shuffle(mut self: Pin<&mut Self>, value: bool) {
+        // у файлов своя очередь без перемешивания и повтора: режимы Spotify отсюда не трогаем
+        if file_shown() {
+            return;
+        }
+        if value == self.smart_shuffle || (value && !self.smart_shuffle_available) {
+            return;
+        }
+        let mut this = self.as_mut().rust_mut();
+        this.smart_shuffle = value;
+        this.shuffle = true;
+        this.stale = None;
+        this.mode_set_at = Some(Instant::now());
+        self.mode_changed();
+        ctx().services.player.set_smart_shuffle(value);
+    }
+
+    fn cycle_shuffle(self: Pin<&mut Self>) {
+        if self.shuffle && !self.smart_shuffle && self.smart_shuffle_available {
+            self.set_smart_shuffle(true);
+        } else {
+            let next = !self.shuffle;
+            self.set_shuffle(next);
+        }
     }
 
     fn set_repeat(self: Pin<&mut Self>, value: QString) {
@@ -445,6 +511,10 @@ impl qobject::Player {
     }
 
     fn apply_repeat(mut self: Pin<&mut Self>, repeat: Repeat) {
+        // у файлов своя очередь без перемешивания и повтора: режимы Spotify отсюда не трогаем
+        if file_shown() {
+            return;
+        }
         if repeat == self.repeat_mode {
             return;
         }
@@ -480,18 +550,29 @@ impl qobject::Player {
         }
     }
 
-    unsafe fn shuffle_from(mut self: Pin<&mut Self>, model: *mut cxx_qt::QObject) {
+    unsafe fn shuffle_from(self: Pin<&mut Self>, model: *mut cxx_qt::QObject) {
+        unsafe { self.start_shuffled(model, false) }
+    }
+
+    unsafe fn smart_shuffle_from(self: Pin<&mut Self>, model: *mut cxx_qt::QObject) {
+        unsafe { self.start_shuffled(model, true) }
+    }
+
+    unsafe fn start_shuffled(mut self: Pin<&mut Self>, model: *mut cxx_qt::QObject, smart: bool) {
         let Some((items, context)) = (unsafe { crate::models::tracks_from_model(model) }) else { return };
         if items.is_empty() {
             return;
         }
-        if !self.shuffle {
+        // линза есть только у плейлиста на этом ПК: иначе ядро сыграет обычное перемешивание
+        let smart_shown = smart && !self.remote && context.context_uri.as_deref().is_some_and(|uri| uri.starts_with("spotify:playlist:"));
+        if !self.shuffle || self.smart_shuffle != smart_shown {
             let mut this = self.as_mut().rust_mut();
             this.shuffle = true;
+            this.smart_shuffle = smart_shown;
             this.mode_set_at = Some(Instant::now());
             self.as_mut().mode_changed();
         }
-        ctx().services.player.shuffle_from(items, context);
+        ctx().services.player.shuffle_from(items, context, smart);
     }
 
     fn play_index(&self, index: i32) {
@@ -501,27 +582,45 @@ impl qobject::Player {
     }
 
     fn toggle_play(&self) {
+        if file_shown() {
+            return ctx().services.files.toggle_play();
+        }
         ctx().services.player.toggle_play();
     }
 
     fn play(&self) {
+        if file_shown() {
+            return ctx().services.files.play();
+        }
         ctx().services.player.play();
     }
 
     fn pause(&self) {
+        if file_shown() {
+            return ctx().services.files.pause();
+        }
         ctx().services.player.pause();
     }
 
     fn stop(&self) {
+        if file_shown() {
+            return ctx().services.files.stop();
+        }
         ctx().services.player.stop();
     }
 
     fn next(&self) {
+        if file_shown() {
+            return ctx().services.files.next();
+        }
         ctx().services.player.next();
     }
 
     /// После 3 с — в начало трека, иначе предыдущий.
     fn previous(&self) {
+        if file_shown() {
+            return ctx().services.files.previous();
+        }
         ctx().services.player.previous();
     }
 
@@ -542,6 +641,9 @@ impl qobject::Player {
         this.position = fraction(ms, this.duration_ms);
         this.position_set_at = Some(Instant::now());
         self.position_changed();
+        if file_shown() {
+            return ctx().services.files.seek_ms(i64::from(ms));
+        }
         ctx().services.player.seek_ms(ms as i64);
     }
 
@@ -565,6 +667,9 @@ impl qobject::Player {
         this.position = fraction(ms, this.duration_ms);
         this.position_set_at = Some(Instant::now());
         self.as_mut().position_changed();
+        if file_shown() {
+            return ctx().services.files.seek_relative(i64::from(delta_ms));
+        }
         ctx().services.player.seek_relative(i64::from(delta_ms));
     }
 
@@ -665,7 +770,7 @@ impl qobject::Player {
         // только свою группу свойств — snapshot() клонируется как раньше, зато не
         // перестраиваются QString'ы и QMap'ы. Структурные события (трек, состояние,
         // очередь, устройство) редки — им остаётся полный sync().
-        let snapshot = ctx().services.player.snapshot();
+        let snapshot = shown_snapshot();
         match delivery {
             Delivery::Event(PlayerEvent::LevelChanged) => self.as_mut().sync_level(&snapshot),
             Delivery::Event(PlayerEvent::PositionChanged) => self.as_mut().sync_position(&snapshot),
@@ -725,7 +830,8 @@ impl qobject::Player {
             this.is_episode = track.is_episode;
             this.codec = QString::from(s.codec.as_str());
             this.direction = s.direction;
-            if this.track_item.as_ref().map(|t| &t.track_id) != s.track.as_ref().map(|t| &t.track_id) {
+            // у файлов track_id пустой: сравниваем uri, иначе удержание позиции переезжает на следующий файл
+            if this.track_item.as_ref().map(|t| &t.uri) != s.track.as_ref().map(|t| &t.uri) {
                 this.position_set_at = None;
             }
             this.track_item = s.track.clone();
@@ -783,16 +889,22 @@ impl qobject::Player {
 
     fn sync_mode(mut self: Pin<&mut Self>, s: &PlayerSnapshot) {
         // режимы
-        if held(self.mode_set_at) && (self.shuffle != s.shuffle || self.repeat_mode != s.repeat) {
+        let changed = self.shuffle != s.shuffle || self.smart_shuffle != s.smart_shuffle || self.repeat_mode != s.repeat;
+        if held(self.mode_set_at) && changed {
             let mut this = self.as_mut().rust_mut();
             this.stale = Some(());
             self.as_mut().schedule_resync();
         }
-        if !held(self.mode_set_at) && (self.shuffle != s.shuffle || self.repeat_mode != s.repeat) {
+        if !held(self.mode_set_at) && changed {
             let mut this = self.as_mut().rust_mut();
             this.shuffle = s.shuffle;
+            this.smart_shuffle = s.smart_shuffle;
             this.repeat_mode = s.repeat;
             this.repeat = QString::from(s.repeat.as_str());
+            self.as_mut().mode_changed();
+        }
+        if self.smart_shuffle_available != s.smart_shuffle_available {
+            self.as_mut().rust_mut().smart_shuffle_available = s.smart_shuffle_available;
             self.as_mut().mode_changed();
         }
     }
@@ -886,6 +998,12 @@ impl qobject::Player {
         }
     }
 
+    /// Плеер файлов изменился: выбрал файл, сыграл дальше, отпустил экран обратно Spotify.
+    fn on_files(self: Pin<&mut Self>, _: FileSnapshot) {
+        let snapshot = shown_snapshot();
+        self.sync(&snapshot, false);
+    }
+
     fn sync_level(mut self: Pin<&mut Self>, s: &PlayerSnapshot) {
         // уровень — только пока он нужен QML
         let level = if self.levels_wanted { s.level } else { 0.0 };
@@ -900,8 +1018,9 @@ impl cxx_qt::Initialize for qobject::Player {
     fn initialize(mut self: Pin<&mut Self>) {
         let player = &ctx().services.player;
         let subscription = player.subscribe();
-        let snapshot = player.snapshot();
+        let snapshot = shown_snapshot();
         self.as_mut().sync(&snapshot, false);
         forward_events(self.qt_thread(), subscription.events, Self::on_event);
+        forward_watch(self.qt_thread(), ctx().services.files.subscribe(), Self::on_files);
     }
 }

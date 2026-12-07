@@ -46,6 +46,11 @@ const LOCAL_EXPECT_HOLD: Duration = Duration::from_secs(45);
 const PRELOAD_AFTER_MS: u32 = 3_000;
 /// Опросы без устройства, после которых удалённое устройство считается пропавшим.
 const LOST_AFTER_POLLS: u8 = 2;
+/// Smart Shuffle: /context-resolve с этой линзой отдаёт плейлист вместе с рекомендациями Spotify
+/// (заголовком линза в context-resolve не работает, только параметром).
+const SMART_LENS: &str = "?spotify-apply-lenses=enhance";
+/// сколько ждать, что перезагрузка контекста вернула играющий трек
+const KEPT_ROW_WINDOW: Duration = Duration::from_secs(20);
 
 pub const MAX_LIST: usize = 500;
 
@@ -195,6 +200,8 @@ pub struct FetchedQueue {
     pub next: Vec<TrackItem>,
     /// играющий контекст с названием, если источник его знает (карточка «Играет из …»)
     pub context: Option<PlayContext>,
+    /// URI рекомендаций Smart Shuffle среди current/next
+    pub recommended: Vec<String>,
 }
 
 impl FetchedQueue {
@@ -203,6 +210,7 @@ impl FetchedQueue {
             current: queue.currently_playing.as_ref().map(map::playable),
             next: queue.queue.iter().map(map::playable).collect(),
             context: None,
+            recommended: Vec::new(),
         }
     }
 }
@@ -260,6 +268,20 @@ pub(crate) struct TrackIntent {
     pub confirmation: TrackConfirmation,
     /// что играло здесь, когда трек выбрали: его обновления (догрузилась обложка, длительность) намерение не снимают
     pub from_uri: Option<String>,
+}
+
+/// Перезагрузка того же контекста (Smart Shuffle вкл/выкл) с играющего трека: librespot ищет строку в новой
+/// форме контекста и, не найдя её (другой uid, строка за первой страницей), молча начинает с первой.
+#[derive(Clone, Debug)]
+pub(crate) struct KeptRow {
+    context: String,
+    uri: String,
+    title: String,
+    position_ms: u32,
+    retried: bool,
+    at: Instant,
+    /// track_sequence на момент перезагрузки: сверяем первое состояние после неё
+    sequence: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +360,9 @@ pub struct Core {
     pub(crate) local_list: Option<Vec<String>>,
     pub autoplay: bool,
     unavailable_at: Vec<Instant>,
-    last_unavailable_reconnect: Option<Instant>,
+    pub(crate) last_unavailable_reconnect: Option<Instant>,
+    /// ключ не выдан и после переподключения, а играть с тех пор так ничего и не начало
+    key_refused_reconnects: u8,
     /// громкость, которую движок ещё не подтвердил
     pub(crate) pending_local_volume: Option<(u16, Instant)>,
     pub(crate) pending_local_position: Option<(u32, Instant)>,
@@ -368,6 +392,11 @@ pub struct Core {
     assumed_context: Option<AssumedContext>,
     pub(crate) shuffle_wanted: bool,
     pub(crate) shuffle_set_at: Option<Instant>,
+    /// Smart Shuffle выбран (действует вместе с shuffle_wanted, только локально и у плейлистов)
+    pub(crate) smart_wanted: bool,
+    /// рекомендации Smart Shuffle в последней прочитанной очереди
+    recommended: Vec<String>,
+    kept_row: Option<KeptRow>,
     pub(crate) queued_play: Option<PlayRequest>,
     /// вход обещал поднять движок (воспроизведение на ПК разрешено): запуск до подключения ждёт его
     local_expected: Option<Instant>,
@@ -439,6 +468,7 @@ impl Core {
             autoplay: true,
             unavailable_at: Vec::new(),
             last_unavailable_reconnect: None,
+            key_refused_reconnects: 0,
             pending_local_volume: None,
             pending_local_position: None,
             volume: crate::volume_to_u16(volume),
@@ -463,6 +493,8 @@ impl Core {
             assumed_context: None,
             shuffle_wanted: false,
             shuffle_set_at: None,
+            smart_wanted: false,
+            recommended: Vec::new(),
             queued_play: None,
             local_expected: None,
             queue_start_pending: None,
@@ -479,6 +511,7 @@ impl Core {
             queue_cleared: None,
             preloaded: None,
             queue_shuffle_pending: None,
+            kept_row: None,
             queue_reorder_pending: None,
             manual_queue: Vec::new(),
             pending_queue_adds: Vec::new(),
@@ -1027,12 +1060,16 @@ impl Core {
             self.optimistic_playing = None;
         }
         self.reconcile_local_track_intent(state.track.as_ref().map(|track| track.uri.as_str()));
+        self.check_kept_row(&state);
         let held_volume = self.held_local_volume(state.volume);
         if held_volume.is_none() {
             self.volume = state.volume;
         }
         if state.seek_sequence != self.local.seek_sequence || track_changed {
             self.pending_local_position = None;
+        }
+        if state.playback == Playback::Playing && !state.loading && state.error.is_none() {
+            self.key_refused_reconnects = 0;
         }
         if let Some(error) = &state.error
             && self.local.error.as_deref() != Some(error.as_str())
@@ -1067,7 +1104,16 @@ impl Core {
                     self.unavailable_at.clear();
                     self.last_unavailable_reconnect = Some(now);
                     self.effects.push(Effect::Reconnect);
-                    self.notice(mf_i18n::t("Spotify audio dropped out. Reconnecting playback…"));
+                    if key_refused && self.key_refused_reconnects >= 1 {
+                        // и новая сессия без ключа: так Spotify обходится с аккаунтами, заведёнными с 2024–2025
+                        // (librespot#1649), — переподключение не поможет, говорим как есть
+                        self.notice(mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT));
+                    } else {
+                        self.notice(mf_i18n::t("Spotify audio dropped out. Reconnecting playback…"));
+                    }
+                    if key_refused {
+                        self.key_refused_reconnects = self.key_refused_reconnects.saturating_add(1);
+                    }
                 }
             }
         }
@@ -1250,7 +1296,7 @@ impl Core {
         })));
     }
 
-    fn finish_listening(&mut self, _closing: bool) {
+    pub(crate) fn finish_listening(&mut self, _closing: bool) {
         let Some(mut listening) = self.listening.take() else {
             return;
         };
@@ -1273,6 +1319,13 @@ impl Core {
     /// Учёт прослушивания: только подтверждённое воспроизведение.
     fn note_listening(&mut self) {
         let live = self.now_playing_live();
+        // воспроизведение забрало другое устройство: прослушивание на этом ПК кончилось сейчас,
+        // а не когда там сменится трек (иначе время там засчиталось бы здесь)
+        if self.listening.as_ref().is_some_and(|listening| listening.local) && live.as_ref().is_some_and(|live| !live.local)
+        {
+            self.finish_listening(false);
+            return;
+        }
         let Some(listening) = &mut self.listening else {
             return;
         };
@@ -1789,6 +1842,7 @@ impl Core {
                         self.remember(track);
                     }
                 }
+                self.recommended = std::mem::take(&mut fetched.recommended);
                 let queue = self.adopt_queue(fetched);
                 self.queue = Some(queue);
                 self.reconcile_pending_queue();
@@ -2179,6 +2233,7 @@ impl Core {
     pub fn play_request(&mut self, request: PlayRequest, shuffle_first: bool) {
         let mut request = request;
         self.queue_shuffle_pending = None;
+        self.kept_row = None;
         self.device_lost = false;
         self.lost = None;
         if shuffle_first {
@@ -2193,6 +2248,7 @@ impl Core {
             && let Some(context) = request.context_uri.as_deref()
             && !shuffle
             && context.starts_with("spotify:playlist:")
+            && context != md3_model::context::DJ_URI
         {
             // плейлист по порядку — с начала, а не с места, где его оставил плеер
             request.offset_position = Some(0);
@@ -2242,6 +2298,13 @@ impl Core {
                 self.queued_play = None;
                 let mut load = local_load(&request, shuffle);
                 load.repeat = Some(self.local.repeat);
+                if shuffle
+                    && self.smart_wanted
+                    && let Some(uri) = load.context_uri.as_mut()
+                    && smart_capable(uri)
+                {
+                    uri.push_str(SMART_LENS);
+                }
                 self.local_list = load.context_uri.is_none().then(|| load.uris.clone());
                 let shuffle_after = shuffle && load.shuffle.is_none() && !load.uris.is_empty();
                 self.engine(PlayerCommand::Load(load));
@@ -2345,13 +2408,14 @@ impl Core {
         }
     }
 
-    /// «Перемешать»: shuffle on и старт со случайного доступного трека.
-    pub fn shuffle_from(&mut self, items: Vec<TrackItem>, context: PlayContext) {
+    /// «Перемешать»: shuffle on и старт со случайного доступного трека; `smart` — сразу Smart Shuffle (у плейлиста).
+    pub fn shuffle_from(&mut self, items: Vec<TrackItem>, context: PlayContext, smart: bool) {
         let available: Vec<usize> = (0..items.len()).filter(|&i| playable(&items[i])).collect();
         if available.is_empty() {
             self.notice(mf_i18n::t("Nothing to shuffle"));
             return;
         }
+        self.smart_wanted = smart;
         let row = available[fastrand::usize(..available.len())];
         for item in &items {
             self.remember(item);
@@ -2376,8 +2440,14 @@ impl Core {
         let Some(uri) = context.context_uri.clone().filter(|uri| !uri.is_empty()) else {
             return;
         };
+        let dj = uri == md3_model::context::DJ_URI;
+        let shuffle = if dj { Some(false) } else { shuffle };
+        // лишняя команда устройству (и вызов Web API для чужого) — только если повтор и правда включён
+        if dj && self.repeat() != RepeatMode::Off {
+            self.set_repeat(RepeatMode::Off);
+        }
         let mut request = PlayRequest::context(uri);
-        request.offset_uri = offset_uri.filter(|offset| !offset.is_empty());
+        request.offset_uri = if dj { None } else { offset_uri.filter(|offset| !offset.is_empty()) };
         if shuffle == Some(false) && self.shuffle_wanted {
             self.shuffle_wanted = false;
             self.shuffle_set_at = Some(Instant::now());
@@ -2531,6 +2601,7 @@ impl Core {
     }
 
     pub fn next(&mut self) {
+        self.kept_row = None;
         if self.resume_only() {
             self.step_resume(true);
             return;
@@ -2548,6 +2619,7 @@ impl Core {
     }
 
     pub fn previous(&mut self) {
+        self.kept_row = None;
         if self.resume_only() {
             if i64::from(self.resume_position_ms) > RESTART_BEFORE_PREVIOUS_MS {
                 self.resume_position_ms = 0;
@@ -2689,9 +2761,17 @@ impl Core {
     }
 
     pub fn set_shuffle(&mut self, shuffle: bool) {
+        let was_smart = self.smart_shuffle();
+        if !shuffle {
+            self.smart_wanted = false;
+        }
         self.shuffle_wanted = shuffle;
         self.shuffle_set_at = Some(Instant::now());
         self.session_dirty = true;
+        // рекомендации живут в самом контексте — без них контекст грузится заново
+        if was_smart && !shuffle && self.reload_smart_context() {
+            return;
+        }
         if let Some(assumed) = &mut self.assumed_context {
             assumed.shuffle = Some(shuffle);
         }
@@ -2711,6 +2791,74 @@ impl Core {
                 self.remote(RemoteAction::Shuffle(shuffle), device);
             }
         }
+    }
+
+    /// Smart Shuffle можно включить: играет плейлист на этом ПК (удалённым устройствам линзу не передать).
+    pub fn smart_shuffle_available(&self) -> bool {
+        self.target() == Target::Local && self.playing_context_uri().is_some_and(|uri| smart_capable(&uri))
+    }
+
+    pub fn smart_shuffle(&self) -> bool {
+        self.smart_wanted && self.shuffle_wanted && self.smart_shuffle_available()
+    }
+
+    pub fn set_smart_shuffle(&mut self, smart: bool) {
+        if smart == self.smart_shuffle() || (smart && !self.smart_shuffle_available()) {
+            return;
+        }
+        self.smart_wanted = smart;
+        self.shuffle_wanted = true;
+        self.shuffle_set_at = Some(Instant::now());
+        self.session_dirty = true;
+        self.reload_smart_context();
+    }
+
+    /// Тот же контекст с рекомендациями или без них, с текущего трека и места; если играет рекомендация,
+    /// в обычном плейлисте её нет — тогда с начала.
+    fn reload_smart_context(&mut self) -> bool {
+        let (Some(context), Some(now)) = (self.playing_context_uri(), self.now_playing()) else {
+            return false;
+        };
+        let mut request = PlayRequest::context(context.clone());
+        let mut kept = None;
+        if !self.recommended.contains(&now.track.uri) {
+            kept = Some(KeptRow {
+                context,
+                uri: now.track.uri.clone(),
+                title: now.track.title.clone(),
+                position_ms: now.position_ms,
+                retried: false,
+                at: Instant::now(),
+                sequence: self.local.track_sequence,
+            });
+            request = request.starting_at_uri(now.track.uri);
+            request.position_ms = now.position_ms;
+        }
+        self.play_request(request, false);
+        self.kept_row = kept;
+        true
+    }
+
+    /// После перезагрузки контекста движок должен играть тот же трек. Если он начал другой, грузим ещё раз
+    /// с того же трека: теперь контекст у движка уже этот, и строку он ищет по URI, а не по uid. Не нашёл и
+    /// тогда: оставляем как есть, перезагрузка по кругу хуже. Версия трека для другого рынка (другой URI,
+    /// то же название) считается тем же треком.
+    fn check_kept_row(&mut self, state: &LocalState) {
+        // librespot сообщает TrackChanged ещё в загрузке: ждём первое устоявшееся состояние после перезагрузки
+        if state.loading || self.kept_row.as_ref().is_none_or(|kept| kept.sequence == state.track_sequence) {
+            return;
+        }
+        let Some(reported) = state.track.as_ref() else { return };
+        let Some(kept) = self.kept_row.take() else { return };
+        let same = reported.uri == kept.uri || (!kept.title.is_empty() && reported.title == kept.title);
+        if same || kept.retried || kept.at.elapsed() > KEPT_ROW_WINDOW || self.target() != Target::Local {
+            return;
+        }
+        tracing::debug!("reload started {} instead of {}, loading it again", reported.uri, kept.uri);
+        let mut request = PlayRequest::context(kept.context.clone()).starting_at_uri(kept.uri.clone());
+        request.position_ms = kept.position_ms;
+        self.play_request(request, false);
+        self.kept_row = Some(KeptRow { retried: true, at: Instant::now(), sequence: state.track_sequence, ..kept });
     }
 
     pub fn repeat(&self) -> RepeatMode {
@@ -2973,6 +3121,20 @@ impl Core {
         }
         let previous_uri = self.remote.as_ref().and_then(|remote| remote.state.item.as_ref().map(|item| item.uri.clone()));
         let previous_shuffle = self.remote.as_ref().map(|remote| remote.state.shuffle);
+        // трек без данных (сессия не ответила) — из уже известного: очередь или прошлый опрос его знают
+        let state = state.map(|mut state| {
+            if let Some(item) = state.item.as_mut()
+                && item.title.is_empty()
+                && let Some(known) = self.tracks.get(&item.uri).filter(|known| !known.title.is_empty())
+            {
+                let duration = item.duration_ms;
+                *item = known.clone();
+                if item.duration_ms <= 0 {
+                    item.duration_ms = duration;
+                }
+            }
+            state
+        });
         self.remote = state.map(|state| RemoteSnapshot { state, received_at: Instant::now() });
         if let (Some(previous), Some(current)) = (previous_shuffle, self.remote.as_ref().map(|remote| remote.state.shuffle))
             && previous != current
@@ -3075,6 +3237,10 @@ impl Core {
         let uri = self.playing_context_uri().or_else(|| self.resume_only().then(|| self.resume_context.clone()).flatten());
         match uri {
             Some(uri) => {
+                // Persisted and remote contexts can still call DJ a playlist.
+                if uri == md3_model::context::DJ_URI {
+                    return PlayContext::with_uri(contexts::DJ, uri);
+                }
                 // Запуск по одному URI (плитка «Слушать», Player.playContext) приходит без подписи —
                 // такой context_info не перекрывает известную подпись и название играющего альбома
                 let started = self.context_info.context_uri.as_deref() == Some(uri.as_str());
@@ -3129,14 +3295,17 @@ impl Core {
                     }
                 },
             };
-            rows.push(QueueRow { section: QueueSection::Current, uid, track: now.track.clone() });
+            let recommended = self.recommended.contains(&now.track.uri);
+            rows.push(QueueRow { section: QueueSection::Current, uid, recommended, track: now.track.clone() });
         } else if let Some(item) = &queue_current {
-            rows.push(QueueRow { section: QueueSection::Current, uid: item.uid, track: item.track.clone() });
+            let recommended = self.recommended.contains(&item.track.uri);
+            rows.push(QueueRow { section: QueueSection::Current, uid: item.uid, recommended, track: item.track.clone() });
         }
         if let Some(queue) = &self.queue {
             for (index, item) in queue.next.iter().enumerate() {
                 let section = if index < queued { QueueSection::Manual } else { QueueSection::Context };
-                rows.push(QueueRow { section, uid: item.uid, track: item.track.clone() });
+                let recommended = section == QueueSection::Context && self.recommended.contains(&item.track.uri);
+                rows.push(QueueRow { section, uid: item.uid, recommended, track: item.track.clone() });
             }
         }
         rows
@@ -3207,6 +3376,12 @@ fn playable_list(items: &[TrackItem], row: usize) -> (Vec<String>, usize) {
     (uris, index)
 }
 
+/// Контексты, которые Spotify дополняет рекомендациями (Smart Shuffle). «Любимые треки» с линзой
+/// context-resolve отвечает 404 (проверено 2026-11).
+fn smart_capable(uri: &str) -> bool {
+    uri.starts_with("spotify:playlist:") && !uri.contains('?')
+}
+
 /// Один трек — как контекст (чтобы автоплей шёл от него); список с выбранной строкой не грузится перемешанным.
 pub fn local_load(request: &PlayRequest, shuffle: bool) -> LoadSpec {
     let single_song = request.context_uri.is_none() && request.uris.len() == 1 && request.uris[0].contains(":track:");
@@ -3228,7 +3403,11 @@ pub fn local_load(request: &PlayRequest, shuffle: bool) -> LoadSpec {
         offset_index: request.offset_position,
         position_ms: request.position_ms,
         play: true,
-        shuffle: (shuffle && !(list && chosen)).then_some(true),
+        shuffle: if request.context_uri.as_deref() == Some(md3_model::context::DJ_URI) {
+            Some(false)
+        } else {
+            (shuffle && !(list && chosen)).then_some(true)
+        },
         repeat: None,
         autoplay: false,
     }
@@ -3270,7 +3449,11 @@ fn error_is_no_device(error: Option<&str>) -> bool {
 }
 
 /// Ошибка движка (LocalState.error — непереведённый английский, его сравнивает ядро) → текст интерфейса.
-fn engine_error_text(error: &str) -> String {
+/// Ключ не выдан и новой сессии.
+pub(crate) const KEY_REFUSED_FOR_ACCOUNT: &str =
+    "Spotify doesn't give this account the keys to play on this computer. Pick another device to play on";
+
+pub(crate) fn engine_error_text(error: &str) -> String {
     use crate::engine::{player, sink};
     if error == sink::NO_DEVICE {
         return mf_i18n::t("No playback device");
