@@ -338,13 +338,13 @@ Item {
     readonly property QtObject motion: QtObject {
         // Телефон: короткий отклик, спокойное перемещение; для больших раскрытий — отдельный токен.
         readonly property int press: root.reducedMotion ? 0 : 100
-        readonly property int spatialFast: root.reducedMotion ? 0 : root.mobile ? 200 : 300
-        readonly property int spatialDefault: root.reducedMotion ? 0 : root.mobile ? 280 : 420
-        readonly property int spatialSlow: root.reducedMotion ? 0 : root.mobile ? 380 : 550
-        readonly property int playerReveal: root.reducedMotion ? 0 : root.mobile ? 440 : 660
-        readonly property int effectsFast: root.mobile ? 110 : 130
-        readonly property int effectsDefault: root.mobile ? 150 : 170
-        readonly property int effectsSlow: root.mobile ? 200 : 250
+        readonly property int spatialFast: root.reducedMotion ? 0 : root.mobile ? 200 : 350
+        readonly property int spatialDefault: root.reducedMotion ? 0 : root.mobile ? 280 : 500
+        readonly property int spatialSlow: root.reducedMotion ? 0 : root.mobile ? 380 : 650
+        readonly property int playerReveal: root.reducedMotion ? 0 : root.mobile ? 440 : 820
+        readonly property int effectsFast: root.mobile ? 110 : 150
+        readonly property int effectsDefault: root.mobile ? 150 : 200
+        readonly property int effectsSlow: root.mobile ? 200 : 300
         readonly property real overshoot: root.mobile ? 0.6 : 1.25
 
         readonly property var emphasized: [0.2, 0.0, 0.0, 1.0, 1.0, 1.0]

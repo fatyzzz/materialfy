@@ -37,11 +37,9 @@ pub use release::{Channel, InstallKind};
 pub use state::{Event, Offer, Stage, UpdateSnapshot, UpdateState};
 use version::Version;
 
-/// Repository with the releases. Android builds come from the makdren/materialfy fork (the upstream does not
-/// publish APKs); MATERIALFY_UPDATE_REPO at build time overrides both.
+/// Repository with the releases; MATERIALFY_UPDATE_REPO at build time overrides it.
 pub const REPO: &str = match option_env!("MATERIALFY_UPDATE_REPO") {
-    Some(repo) => repo,
-    None if cfg!(target_os = "android") => "makdren/materialfy",
+    Some(r) => r,
     None => "fatyzzz/materialfy",
 };
 fn api() -> String {

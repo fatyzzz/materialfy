@@ -604,8 +604,11 @@ Item {
                     // Размер интерполируется blend'ом (0 — обычный, 1 — центр-режим): ресайз окна мгновенен
                     property real _max: root.coverOnly ? 520 : 440
                     Behavior on _max { NumberAnimation { duration: Theme.motion.spatialDefault; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.motion.emphasizedDecelerate } }
-                    readonly property real s: root.layoutCompact ? Math.max(0, Math.min(playerColumn.colWidth * (Theme.mobile ? 0.84 : 1), body.height - playerColumn.controlsHeight, 360))
+                    readonly property real _sMobile: root.layoutCompact ? Math.max(0, Math.min(playerColumn.colWidth * (Theme.mobile ? 0.84 : 1), body.height - playerColumn.controlsHeight, 360))
                                                            : Math.max(0, Math.min(playerColumn.colWidth, body.height - playerColumn.controlsHeight, _max))
+                    readonly property real s: Theme.mobile ? _sMobile
+                        : root.layoutCompact ? Math.max(96, Math.min(playerColumn.colWidth, body.height - 316 - npBanner.implicitHeight, 360))
+                        : Math.max(160, Math.min(playerColumn.colWidth, body.height - 360 - npBanner.implicitHeight, _max))
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: s
                     Layout.preferredHeight: s
@@ -700,7 +703,7 @@ Item {
                     target: playerColumn
                     property: "infoIn"
                     to: 1
-                    duration: Theme.motion.spatialDefault
+                    duration: Theme.mobile ? Theme.motion.spatialDefault : 520
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Theme.motion.emphasizedDecelerate
                 }
@@ -963,7 +966,7 @@ Item {
                     : Math.max(0, parent.width - x - Math.max(16, root.width * 0.06))
 
                 component TabShift: NumberAnimation {
-                    duration: Theme.motion.spatialDefault
+                    duration: Theme.mobile ? Theme.motion.spatialDefault : 460
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Theme.motion.emphasizedDecelerate
                 }
