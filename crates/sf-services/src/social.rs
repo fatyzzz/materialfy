@@ -577,7 +577,8 @@ fn parse_buddylist(body: &[u8]) -> Option<Vec<FriendActivity>> {
         .filter_map(|friend| {
             let user_uri = text(friend, "/user/uri");
             let track_uri = text(friend, "/track/uri");
-            if user_uri.is_empty() || track_uri.is_empty() {
+            // строка бывает только с контекстом (плейлист без трека) — официальный клиент её показывает
+            if user_uri.is_empty() || (track_uri.is_empty() && text(friend, "/track/context/uri").is_empty()) {
                 return None;
             }
             let name = Some(text(friend, "/user/name"))
@@ -726,7 +727,9 @@ mod tests {
          "track":{"uri":"spotify:episode:512ojhOuo1ktJprKbVcKyQ","name":"Episode","imageUrl":"",
            "album":{"uri":"spotify:show:2MAi0BvDc6GTFvKFPXnkCL","name":"Show"},
            "artist":{"uri":"spotify:show:2MAi0BvDc6GTFvKFPXnkCL","name":"Show"}}},
-        {"timestamp":1,"user":{"uri":"spotify:user:carol","name":"Carol"}}
+        {"timestamp":1791792000000,"user":{"uri":"spotify:user:carol","name":"Carol"},
+         "track":{"context":{"uri":"spotify:playlist:p","name":"Playlist"}}},
+        {"timestamp":1,"user":{"uri":"spotify:user:dan","name":"Dan"}}
     ]}"#;
 
     /// Trimmed live answer of GET social-connect/v3/sessions/current (2026-10).
@@ -744,12 +747,17 @@ mod tests {
     #[test]
     fn friend_activity_reads_newest_first() {
         let friends = parse_buddylist(BUDDYLIST.as_bytes()).unwrap();
-        assert_eq!(friends.len(), 2, "an entry without a track is skipped");
-        let bob = &friends[0];
+        assert_eq!(friends.len(), 3, "a context-only entry stays, an empty one is skipped");
+        let carol = &friends[0];
+        assert_eq!(carol.name, "Carol");
+        assert_eq!((carol.track.as_str(), carol.track_uri.as_str()), ("", ""), "nothing is playing");
+        assert_eq!((carol.context.as_str(), carol.context_uri.as_str()), ("Playlist", "spotify:playlist:p"),
+                   "what the buddylist carries instead of a track");
+        let bob = &friends[1];
         assert_eq!((bob.name.as_str(), bob.timestamp), ("bob", 1_791_791_000_000), "no name — the username");
         assert!(bob.is_episode);
         assert_eq!(bob.context, "");
-        let alice = &friends[1];
+        let alice = &friends[2];
         assert_eq!(alice.name, "Alice");
         assert_eq!(alice.avatar, "https://i.scdn.co/image/ab6775700000ee85a1");
         assert_eq!(alice.cover, "https://i.scdn.co/image/ab67616d00001e02b1", "covers go over https");

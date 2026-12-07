@@ -11,15 +11,21 @@ Item {
     property var friend: ({})
     // «сейчас» — меньше 10 минут назад (так же I18n.relative пишет «Сейчас»)
     readonly property bool live: (friend.timestamp ?? 0) > 0 && now - friend.timestamp < 10 * 60 * 1000
+    // строка без трека — только контекст (плейлист без конкретной песни)
+    readonly property bool hasTrack: (friend.trackUri ?? "") !== ""
     property real now: Date.now()       // обновляет подпись «N мин назад» вместе с опросом панели
 
     implicitWidth: 320
     implicitHeight: content.implicitHeight + 16
 
     function play() {
-        const track = friend.trackUri ?? ""
-        if (track === "")
+        // строка без трека играет контекст целиком (официальный клиент делает так же)
+        if (!hasTrack) {
+            if ((friend.contextUri ?? "") !== "")
+                Player.playContext(friend.contextUri, "")
             return
+        }
+        const track = friend.trackUri
         // метаданные есть тут же: строка переключается сразу, не дожидаясь ни Web API, ни звука
         Player.rememberTrack({
             uri: track, trackId: track.split(":").pop(), title: friend.track ?? "",
@@ -105,13 +111,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 0
+                // без трека — только то, откуда играет: название контекста вместо строки трека
                 LinkLabel {
                     Layout.maximumWidth: implicitWidth
                     Layout.fillWidth: true
-                    text: root.friend.track ?? ""
+                    text: root.hasTrack ? (root.friend.track ?? "") : (root.friend.context ?? "")
                     type: "bodyMedium"
-                    linkEnabled: (root.friend.albumUri ?? "") !== ""
-                    onClicked: Catalog.openUri(root.friend.albumUri)
+                    readonly property string uri: root.hasTrack ? (root.friend.albumUri ?? "") : (root.friend.contextUri ?? "")
+                    linkEnabled: uri !== ""
+                    onClicked: Catalog.openUri(uri)
                 }
                 Label {
                     visible: (root.friend.artist ?? "") !== ""
@@ -134,7 +142,7 @@ Item {
             }
 
             RowLayout {
-                visible: (root.friend.context ?? "") !== ""
+                visible: root.hasTrack && (root.friend.context ?? "") !== ""
                 Layout.fillWidth: true
                 spacing: 4
                 Icon {
@@ -163,7 +171,7 @@ Item {
             icon: "play_arrow"
             style: "tonal"
             visible: hit.containsMouse || hovered
-            enabled: (root.friend.trackUri ?? "") !== ""
+            enabled: root.hasTrack || (root.friend.contextUri ?? "") !== ""
             onClicked: root.play()
         }
     }

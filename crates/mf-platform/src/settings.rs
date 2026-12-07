@@ -132,6 +132,9 @@ pub enum SettingKey {
     DjVoice,
     /// сообщать Spotify о прослушиваниях на этом ПК (gabo RawCoreStream), как официальный клиент; по умолчанию выкл.
     ReportPlays,
+    /// папки с локальной музыкой (страница «Локальные файлы»), JSON-массив путей — get_path_list/set_string_list.
+    /// Имя ключа прежнее (localMusicFolder): старое значение — одна папка строкой — читается как список из одной
+    LocalMusicFolders,
     // Spotify Connect и сеть
     /// имя Connect-устройства; "" — «Materialfy · <имя ПК>»
     DeviceName,
@@ -204,7 +207,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 95] = [
+    pub const ALL: [SettingKey; 96] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -270,6 +273,7 @@ impl SettingKey {
         SettingKey::Crossfade,
         SettingKey::DjVoice,
         SettingKey::ReportPlays,
+        SettingKey::LocalMusicFolders,
         SettingKey::DeviceName,
         SettingKey::WebClientId,
         SettingKey::ApiLimitTipDismissed,
@@ -371,6 +375,7 @@ impl SettingKey {
             Crossfade => "crossfade",
             DjVoice => "djVoice",
             ReportPlays => "reportPlays",
+            LocalMusicFolders => "localMusicFolder",
             DeviceName => "deviceName",
             WebClientId => "webClientId",
             ApiLimitTipDismissed => "apiLimitTipDismissed",
@@ -486,6 +491,7 @@ impl SettingKey {
             Crossfade => Int(0),
             DjVoice => Bool(true),
             ReportPlays => Bool(false),
+            LocalMusicFolders => Str(String::new()),
             DeviceName => Str(String::new()),
             WebClientId => Str(String::new()),
             ApiLimitTipDismissed => Bool(false),
@@ -825,6 +831,16 @@ impl SettingsStore {
     /// Список строк (Pins, HiddenTracks): JSON-массив; старый вид «a,b» тоже читается.
     pub fn get_string_list(&self, key: SettingKey) -> Vec<String> {
         parse_string_list(&self.get_str(key))
+    }
+
+    /// Список путей (LocalMusicFolders): JSON-массив; не JSON — один путь целиком (старый вид ключа с одной папкой:
+    /// запятая в пути — не разделитель, в отличие от get_string_list). Пишется set_string_list.
+    pub fn get_path_list(&self, key: SettingKey) -> Vec<String> {
+        let text = self.get_str(key);
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        serde_json::from_str(&text).unwrap_or_else(|_| vec![text])
     }
 
     /// Записать список строк JSON-массивом; пустой список — пустая строка. true — изменилось.
@@ -1272,7 +1288,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 95);
+        assert_eq!(SettingKey::ALL.len(), 96);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());
@@ -1578,6 +1594,17 @@ mod tests {
         let again = SettingsStore::with_backend(Box::new(IniBackend::open(path.clone())));
         assert_eq!(again.get_string_list(SettingKey::Pins), pins);
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn local_music_folders_keep_the_old_single_folder() {
+        let store = SettingsStore::in_memory();
+        assert!(store.get_path_list(SettingKey::LocalMusicFolders).is_empty());
+        assert!(store.set(SettingKey::LocalMusicFolders, SettingValue::Str("/Music/Rock, Pop".into())));
+        assert_eq!(store.get_path_list(SettingKey::LocalMusicFolders), ["/Music/Rock, Pop"]);
+        let folders = ["/Music/Rock, Pop", "D:\\OST"];
+        assert!(store.set_string_list(SettingKey::LocalMusicFolders, &folders));
+        assert_eq!(store.get_path_list(SettingKey::LocalMusicFolders), folders);
     }
 
     #[test]
