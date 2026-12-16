@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use md3_model::TrackItem;
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+// 2: local-file rows carry decoded names and the album
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CachedPlaylist {
