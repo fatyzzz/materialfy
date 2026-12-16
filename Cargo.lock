@@ -4141,6 +4141,7 @@ dependencies = [
  "log",
  "md3-model",
  "mf-i18n",
+ "mf-local",
  "mf-lyrics",
  "mf-platform",
  "rand 0.9.5",
