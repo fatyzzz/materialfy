@@ -2146,7 +2146,10 @@ impl AuthService {
         }
         self.recompute_soloist_snapshot();
         self.recheck_engine_settings();
-        if self.settings.get_str(SettingKey::PlaybackBackend) == "soloist" && self.is_signed_in() {
+        if self.settings.get_str(SettingKey::PlaybackBackend) == "soloist"
+            && self.is_signed_in()
+            && lock(&self.inner).soloist_binary.is_some()
+        {
             self.restart_engine();
         }
     }

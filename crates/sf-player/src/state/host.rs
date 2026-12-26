@@ -56,6 +56,8 @@ impl Slot {
 
 pub(crate) struct EngineHost {
     slot: Mutex<Option<Slot>>,
+    /// Most recently shut down Soloist process so a restart/reconnect waits for it to release `.lock`.
+    prev_soloist: Mutex<Option<Arc<SoloistEngine>>>,
     tx: mpsc::UnboundedSender<Msg>,
     connect_backend: Mutex<Option<Weak<ConnectBackend>>>,
     soloist_status: watch::Sender<SoloistState>,
@@ -68,6 +70,7 @@ impl EngineHost {
     pub fn new(tx: mpsc::UnboundedSender<Msg>) -> Self {
         Self {
             slot: Mutex::new(None),
+            prev_soloist: Mutex::new(None),
             tx,
             connect_backend: Mutex::new(None),
             soloist_status: watch::channel(SoloistState::Stopped).0,
@@ -121,7 +124,21 @@ impl EngineHost {
     }
 
     fn take(&self) -> Option<Slot> {
-        self.slot.lock().ok()?.take()
+        let taken = self.slot.lock().ok()?.take();
+        if let Some(soloist) = taken.as_ref().and_then(|s| s.soloist.clone())
+            && let Ok(mut prev) = self.prev_soloist.lock()
+        {
+            *prev = Some(soloist);
+        }
+        taken
+    }
+
+    async fn wait_prev_soloist(&self) {
+        let prev = self.prev_soloist.lock().ok().and_then(|mut g| g.take());
+        if let Some(soloist) = prev {
+            soloist.shutdown();
+            soloist.wait_stopped().await;
+        }
     }
 
     fn next_generation(&self) -> u64 {
@@ -167,6 +184,7 @@ impl EngineHost {
         if let Some(old) = self.take() {
             old.shutdown();
         }
+        self.wait_prev_soloist().await;
         self.set_soloist_status(SoloistState::Stopped);
         let _ = self.tx.send(Msg::Local(LocalMsg::Connecting));
         let result = async {
@@ -217,6 +235,7 @@ impl EngineHost {
         if let Some(old) = self.take() {
             old.shutdown();
         }
+        self.wait_prev_soloist().await;
         self.set_soloist_status(SoloistState::Stopped);
         let _ = self.tx.send(Msg::Local(LocalMsg::Connecting));
         let notify: Notify = {
@@ -284,6 +303,7 @@ impl EngineHost {
         if let Some(old) = self.take() {
             old.shutdown();
         }
+        self.wait_prev_soloist().await;
         let _ = self.tx.send(Msg::Local(LocalMsg::Connecting));
         self.set_soloist_status(SoloistState::Starting);
 
@@ -515,8 +535,14 @@ impl EngineHost {
 
     /// Сессия librespot или процесс Soloist оборвался сам — переподключиться (не чаще RECONNECT_LIMIT за 10 минут).
     pub fn reconnect(self: &Arc<Self>, rt: &Handle, volume: u16) {
-        // Don't spin-loop on an expired 90-day Soloist binary.
-        if matches!(*self.soloist_status.borrow(), SoloistState::Expired) {
+        // Don't spin-loop on an expired 90-day Soloist binary. Check both the host mirror
+        // and the live Soloist engine status to avoid racing the watcher task.
+        let expired = matches!(*self.soloist_status.borrow(), SoloistState::Expired)
+            || self
+                .soloist()
+                .is_some_and(|s| matches!(*s.status().borrow(), SoloistState::Expired));
+        if expired {
+            self.set_soloist_status(SoloistState::Expired);
             return;
         }
         let exhausted = {

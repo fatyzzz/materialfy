@@ -10,7 +10,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -843,6 +843,8 @@ impl SoloistReducer {
                 }
                 if let Some(ctx_entity) = context {
                     self.apply_context(entity_to_context(&ctx_entity));
+                } else {
+                    self.apply_context(None);
                 }
                 let next_track = item.as_ref().and_then(entity_to_local_track);
                 let next_status = parse_status(&status);
@@ -860,6 +862,8 @@ impl SoloistReducer {
                         self.apply_position(&pos, now_unix_ms);
                     } else if next_status != Playback::Playing {
                         self.state.position_at = None;
+                    } else if self.state.position_at.is_none() {
+                        self.state.position_at = Some(Instant::now());
                     }
                 } else {
                     delta.queue_changed |= self.deactivate_local();
@@ -931,7 +935,14 @@ impl SoloistReducer {
                 delta.state_changed = true;
             }
             WsEvent::ContextChanged { context } => {
-                self.apply_context(context.as_ref().and_then(entity_to_context));
+                let next_ctx = context.as_ref().and_then(entity_to_context);
+                self.apply_context(next_ctx.clone());
+                if self.is_active
+                    && let Some(queue) = self.queue.as_mut()
+                {
+                    queue.context = next_ctx;
+                    delta.queue_changed = true;
+                }
                 delta.state_changed = true;
             }
             WsEvent::OptionsChanged { options } => {
@@ -939,6 +950,11 @@ impl SoloistReducer {
                 delta.state_changed = true;
             }
             WsEvent::QueueChanged { upcoming, .. } => {
+                if !self.is_active {
+                    // Ignore queue updates when another Connect device is active so
+                    // ConnectBackend::queue() never serves a stale Soloist queue.
+                    return delta;
+                }
                 let current = self.last_track.as_ref().map(|t| map::local_track(t, None));
                 let next: Vec<TrackItem> = upcoming.iter().filter_map(|e| entity_to_track_item(&e.item)).collect();
                 self.queue = Some(FetchedQueue {
@@ -1016,6 +1032,7 @@ pub struct SoloistEngine {
     queue: watch::Receiver<Option<FetchedQueue>>,
     shutting_down: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
+    stopped: watch::Receiver<bool>,
 }
 
 impl SoloistEngine {
@@ -1119,6 +1136,7 @@ impl SoloistEngine {
         let (status_tx, status_rx) = watch::channel(SoloistState::Starting);
         let (queue_tx, queue_rx) = watch::channel(None);
         let (stop_tx, stop_rx) = watch::channel(false);
+        let (stopped_tx, stopped_rx) = watch::channel(false);
         let shutting_down = Arc::new(AtomicBool::new(false));
 
         let engine = Arc::new(Self {
@@ -1130,12 +1148,14 @@ impl SoloistEngine {
             queue: queue_rx,
             shutting_down: shutting_down.clone(),
             stop: stop_tx,
+            stopped: stopped_rx,
         });
 
         let task_ctx = RuntimeTask {
             child,
             actions_rx,
             stop_rx,
+            stopped_tx,
             shutting_down,
             notify,
             connect,
@@ -1176,6 +1196,15 @@ impl SoloistEngine {
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         let _ = self.stop.send(true);
+    }
+
+    /// Request shutdown and wait until the Soloist child process has exited and released `<data_dir>/.lock`.
+    pub async fn wait_stopped(&self) {
+        let mut rx = self.stopped.clone();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|done| *done)).await;
     }
 }
 
@@ -1235,12 +1264,22 @@ async fn wait_for_ws_endpoint(
     }
 }
 
+fn read_log_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn format_exit_error(code: Option<i32>, log_file: &Path) -> String {
     if code == Some(EXIT_CODE_EXPIRED) {
         return mf_i18n::t("This Spotify Soloist build has expired. Download the latest build to continue");
     }
-    let hint = std::fs::read_to_string(log_file)
-        .ok()
+    let hint = read_log_tail(log_file, 64 * 1024)
         .and_then(|text| {
             text.lines()
                 .rev()
@@ -1258,12 +1297,21 @@ fn format_exit_error(code: Option<i32>, log_file: &Path) -> String {
     }
 }
 
+struct StoppedGuard(watch::Sender<bool>);
+
+impl Drop for StoppedGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
 type WsStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct RuntimeTask {
     child: tokio::process::Child,
     actions_rx: mpsc::UnboundedReceiver<SoloistAction>,
     stop_rx: watch::Receiver<bool>,
+    stopped_tx: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
     notify: Notify,
     connect: Arc<dyn ConnectBridge>,
@@ -1280,18 +1328,34 @@ struct RuntimeTask {
 
 impl RuntimeTask {
     async fn run(mut self, ws_stream: WsStream) {
+        let _stopped = StoppedGuard(self.stopped_tx.clone());
         let (mut ws_sink, mut ws_read) = ws_stream.split();
+        let (ws_out_tx, mut ws_out_rx) = mpsc::unbounded_channel::<Value>();
+        let load_gen = Arc::new(AtomicU64::new(0));
         let mut reducer = SoloistReducer::new(self.device_name.clone(), self.initial_volume);
         let mut cluster_resolved = false;
         let mut last_sent_volume: Option<u8> = None;
 
         // Ask for auth_state immediately.
-        let _ = send_json(&mut ws_sink, &json!({ "type": "command", "command": "get_auth_state" })).await;
+        let _ = ws_out_tx.send(json!({ "type": "command", "command": "get_auth_state" }));
 
         loop {
             tokio::select! {
                 _ = self.stop_rx.changed() => {
                     if *self.stop_rx.borrow() {
+                        break;
+                    }
+                }
+                outgoing = ws_out_rx.recv() => {
+                    let Some(frame) = outgoing else {
+                        break;
+                    };
+                    if let Err(err) = send_json(&mut ws_sink, &frame).await {
+                        if !self.shutting_down.load(Ordering::SeqCst) {
+                            tracing::warn!("Soloist WebSocket write failed: {err}");
+                            let _ = self.status_tx.send(SoloistState::Failed(mf_i18n::t("Lost connection to Spotify Soloist")));
+                            (self.notify)(EngineEvent::SessionEnded);
+                        }
                         break;
                     }
                 }
@@ -1309,13 +1373,16 @@ impl RuntimeTask {
                     return;
                 }
                 msg = ws_read.next() => {
-                    let Some(Ok(frame)) = msg else {
-                        if !self.shutting_down.load(Ordering::SeqCst) {
-                            tracing::warn!("Soloist WebSocket disconnected");
-                            let _ = self.status_tx.send(SoloistState::Failed(mf_i18n::t("Lost connection to Spotify Soloist")));
-                            (self.notify)(EngineEvent::SessionEnded);
+                    let frame = match msg {
+                        Some(Ok(frame)) if !matches!(frame, WsMessage::Close(_)) => frame,
+                        _ => {
+                            if !self.shutting_down.load(Ordering::SeqCst) {
+                                tracing::warn!("Soloist WebSocket disconnected");
+                                let _ = self.status_tx.send(SoloistState::Failed(mf_i18n::t("Lost connection to Spotify Soloist")));
+                                (self.notify)(EngineEvent::SessionEnded);
+                            }
+                            break;
                         }
-                        break;
                     };
                     let WsMessage::Text(text) = frame else {
                         continue;
@@ -1343,8 +1410,8 @@ impl RuntimeTask {
                                 device_id: id,
                                 version: self.version.clone(),
                             });
-                            let _ = send_json(&mut ws_sink, &json!({ "type": "command", "command": "get_state" })).await;
-                            let _ = send_json(&mut ws_sink, &json!({ "type": "command", "command": "get_queue", "limit": QUEUE_LIMIT })).await;
+                            let _ = ws_out_tx.send(json!({ "type": "command", "command": "get_state" }));
+                            let _ = ws_out_tx.send(json!({ "type": "command", "command": "get_queue", "limit": QUEUE_LIMIT }));
                             if !cluster_resolved {
                                 cluster_resolved = true;
                                 self.spawn_device_id_resolution();
@@ -1372,7 +1439,7 @@ impl RuntimeTask {
                     let Some(SoloistAction::Command(command)) = action else {
                         break;
                     };
-                    self.dispatch_command(&mut ws_sink, &reducer, &mut last_sent_volume, command).await;
+                    self.dispatch_command(&ws_out_tx, &load_gen, &reducer, &mut last_sent_volume, command);
                 }
             }
         }
@@ -1418,9 +1485,10 @@ impl RuntimeTask {
         });
     }
 
-    async fn dispatch_command(
+    fn dispatch_command(
         &self,
-        ws_sink: &mut futures::stream::SplitSink<WsStream, WsMessage>,
+        ws_out_tx: &mpsc::UnboundedSender<Value>,
+        load_gen: &Arc<AtomicU64>,
         reducer: &SoloistReducer,
         last_sent_volume: &mut Option<u8>,
         command: crate::engine::PlayerCommand,
@@ -1429,42 +1497,42 @@ impl RuntimeTask {
         match command {
             PlayerCommand::Toggle => {
                 let cmd = if reducer.state.playback == Playback::Playing { "pause" } else { "play" };
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": cmd })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": cmd }));
             }
             PlayerCommand::Next => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "skip_next" })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "skip_next" }));
             }
             PlayerCommand::Previous => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "skip_prev" })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "skip_prev" }));
             }
             PlayerCommand::Seek(position_ms) => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "seek", "position_ms": position_ms })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "seek", "position_ms": position_ms }));
             }
             PlayerCommand::Volume(volume) => {
                 let percent = volume_to_percent(volume);
                 *last_sent_volume = Some(percent);
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "set_volume", "volume": percent })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "set_volume", "volume": percent }));
             }
             PlayerCommand::VolumePreview(volume) => {
                 let percent = volume_to_percent(volume);
                 if *last_sent_volume != Some(percent) {
                     *last_sent_volume = Some(percent);
-                    let _ = send_json(ws_sink, &json!({ "type": "command", "command": "set_volume", "volume": percent })).await;
+                    let _ = ws_out_tx.send(json!({ "type": "command", "command": "set_volume", "volume": percent }));
                 }
             }
             PlayerCommand::Shuffle(enabled) => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "set_shuffle", "enabled": enabled })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "set_shuffle", "enabled": enabled }));
             }
             PlayerCommand::Repeat(mode) => {
                 for frame in ws_commands_for_repeat(mode) {
-                    let _ = send_json(ws_sink, &frame).await;
+                    let _ = ws_out_tx.send(frame);
                 }
             }
             PlayerCommand::AddToQueue(uri) => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "add_to_queue", "uri": uri })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "add_to_queue", "uri": uri }));
             }
             PlayerCommand::Transfer => {
-                let _ = send_json(ws_sink, &json!({ "type": "command", "command": "activate" })).await;
+                let _ = ws_out_tx.send(json!({ "type": "command", "command": "activate" }));
                 let connect = self.connect.clone();
                 let id = self.device_id.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 let raw = self.raw_device_id.clone();
@@ -1477,20 +1545,23 @@ impl RuntimeTask {
             PlayerCommand::Load(spec) => {
                 if let Some(repeat) = spec.repeat {
                     for frame in ws_commands_for_repeat(repeat) {
-                        let _ = send_json(ws_sink, &frame).await;
+                        let _ = ws_out_tx.send(frame);
                     }
                 }
-                self.dispatch_load(ws_sink, spec).await;
+                self.dispatch_load(ws_out_tx, load_gen, spec);
             }
             PlayerCommand::ClearQueue | PlayerCommand::Preload(_) => {}
         }
     }
 
-    async fn dispatch_load(
+    fn dispatch_load(
         &self,
-        ws_sink: &mut futures::stream::SplitSink<WsStream, WsMessage>,
+        ws_out_tx: &mpsc::UnboundedSender<Value>,
+        load_gen: &Arc<AtomicU64>,
         spec: LoadSpec,
     ) {
+        let my_gen = load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
         let fallback_uri = spec
             .offset_uri
             .clone()
@@ -1508,68 +1579,78 @@ impl RuntimeTask {
             && spec.play;
 
         // Ensure Soloist is active first.
-        let _ = send_json(ws_sink, &json!({ "type": "command", "command": "activate" })).await;
+        let _ = ws_out_tx.send(json!({ "type": "command", "command": "activate" }));
 
         if simple_uri_start
             && let Some(uri) = spec.context_uri.as_deref()
         {
             // Strip Smart Shuffle query lens if present: Soloist expects clean Spotify URIs.
             let clean = uri.split('?').next().unwrap_or(uri);
-            let _ = send_json(ws_sink, &json!({ "type": "command", "command": "play", "uri": clean })).await;
+            let _ = ws_out_tx.send(json!({ "type": "command", "command": "play", "uri": clean }));
             return;
         }
 
         // Rich load (playlist/album with offset, track list, start position, shuffle):
-        // route through Spotify Connect targeting Soloist's Connect device id.
+        // route asynchronously through Spotify Connect so slow network calls never block
+        // WS event processing, transport controls, or shutdown.
         let request = load_spec_to_play_request(&spec);
         let shuffle = spec.shuffle.unwrap_or(false);
         let connect = self.connect.clone();
-        let current_id = self.device_id.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let device_id = self.device_id.clone();
+        let current_id = device_id.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let raw = self.raw_device_id.clone();
         let name = self.device_name.clone();
+        let ws_out = ws_out_tx.clone();
+        let gen_ref = load_gen.clone();
 
-        let target = match connect.resolve_device_id(raw, name).await {
-            Some(resolved) => {
-                let changed = {
-                    let mut guard = self.device_id.lock().unwrap_or_else(|p| p.into_inner());
-                    if *guard != resolved {
-                        *guard = resolved.clone();
-                        true
-                    } else {
-                        false
+        tokio::spawn(async move {
+            let target = match connect.resolve_device_id(raw, name).await {
+                Some(resolved) => {
+                    let changed = {
+                        let mut guard = device_id.lock().unwrap_or_else(|p| p.into_inner());
+                        if *guard != resolved {
+                            *guard = resolved.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        connect.on_device_id(resolved.clone());
                     }
-                };
-                if changed {
-                    connect.on_device_id(resolved.clone());
+                    resolved
                 }
-                resolved
+                None => current_id,
+            };
+            if gen_ref.load(Ordering::SeqCst) != my_gen {
+                return;
             }
-            None => current_id,
-        };
-        match connect.play_on_device(target, request, shuffle).await {
-            Ok(()) => {
-                if !spec.play {
-                    let _ = send_json(ws_sink, &json!({ "type": "command", "command": "pause" })).await;
-                }
-            }
-            Err(err) => {
-                tracing::debug!("Connect load to Soloist failed ({err}); falling back to WS play");
-                if let Some(uri) = fallback_uri {
-                    let clean = uri.split('?').next().unwrap_or(&uri);
-                    let _ = send_json(ws_sink, &json!({ "type": "command", "command": "play", "uri": clean })).await;
-                    if spec.position_ms > 0 {
-                        let _ = send_json(
-                            ws_sink,
-                            &json!({ "type": "command", "command": "seek", "position_ms": spec.position_ms }),
-                        )
-                        .await;
-                    }
-                    if !spec.play {
-                        let _ = send_json(ws_sink, &json!({ "type": "command", "command": "pause" })).await;
+            match connect.play_on_device(target, request, shuffle).await {
+                Ok(()) => {
+                    if !spec.play && gen_ref.load(Ordering::SeqCst) == my_gen {
+                        let _ = ws_out.send(json!({ "type": "command", "command": "pause" }));
                     }
                 }
+                Err(err) => {
+                    if gen_ref.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    tracing::debug!("Connect load to Soloist failed ({err}); falling back to WS play");
+                    if let Some(uri) = fallback_uri {
+                        let clean = uri.split('?').next().unwrap_or(&uri);
+                        let _ = ws_out.send(json!({ "type": "command", "command": "play", "uri": clean }));
+                        if spec.position_ms > 0 {
+                            let _ = ws_out.send(
+                                json!({ "type": "command", "command": "seek", "position_ms": spec.position_ms }),
+                            );
+                        }
+                        if !spec.play {
+                            let _ = ws_out.send(json!({ "type": "command", "command": "pause" }));
+                        }
+                    }
+                }
             }
-        }
+        });
     }
 }
 
@@ -1601,13 +1682,14 @@ async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // Send SIGTERM first so Soloist removes ws.addr/ws.port and flushes state cleanly.
-        let _ = std::process::Command::new("kill")
+        let _ = tokio::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok() {
+            .status()
+            .await;
+        if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_ok() {
             return;
         }
     }
@@ -1875,5 +1957,297 @@ mod tests {
         assert_eq!(reducer.state.volume, percent_to_u16(75));
         let received = server.await.unwrap();
         assert_eq!(received, vec!["get_auth_state", "set_volume"]);
+    }
+
+    #[test]
+    fn reducer_clears_context_ignores_inactive_queue_and_syncs_clock() {
+        let mut r = SoloistReducer::new("Materialfy".into(), 32768);
+        r.apply(
+            WsEvent::AuthState { logged_in: true, is_active: false, device_name: "Materialfy".into() },
+            1_000,
+        );
+        // Queue update while inactive must be ignored so remote queues aren't shadowed.
+        let dq = r.apply(
+            WsEvent::QueueChanged {
+                previous: Vec::new(),
+                upcoming: vec![QueueEntry {
+                    uid: "u1".into(),
+                    source: "queue".into(),
+                    item: Entity {
+                        uri: "spotify:track:stale".into(),
+                        entity_type: "track".into(),
+                        decorations: Decorations { identity: Some(Identity { name: "Stale".into() }), ..Default::default() },
+                    },
+                }],
+            },
+            1_000,
+        );
+        assert!(!dq.queue_changed);
+        assert!(r.queue.is_none());
+
+        // Active playback without position starts the wall clock.
+        r.apply(
+            WsEvent::PlaybackState {
+                status: "playing".into(),
+                audio_quality: None,
+                item: Some(Entity {
+                    uri: "spotify:track:t1".into(),
+                    entity_type: "track".into(),
+                    decorations: Decorations { identity: Some(Identity { name: "T1".into() }), ..Default::default() },
+                }),
+                context: Some(Entity {
+                    uri: "spotify:playlist:p1".into(),
+                    entity_type: "playlist".into(),
+                    decorations: Decorations { identity: Some(Identity { name: "P1".into() }), ..Default::default() },
+                }),
+                position: None,
+                volume: Some(50),
+                is_active: true,
+                options: None,
+            },
+            2_000,
+        );
+        assert!(r.state.position_at.is_some());
+        assert_eq!(r.state.context_uri.as_deref(), Some("spotify:playlist:p1"));
+
+        // Queue updates while active populate queue with context, and ContextChanged keeps it synced.
+        let dq = r.apply(WsEvent::QueueChanged { previous: Vec::new(), upcoming: Vec::new() }, 2_100);
+        assert!(dq.queue_changed);
+        assert_eq!(r.queue.as_ref().and_then(|q| q.context.as_ref()).map(|c| c.title.as_str()), Some("P1"));
+        let dc = r.apply(
+            WsEvent::ContextChanged {
+                context: Some(Entity {
+                    uri: "spotify:album:a1".into(),
+                    entity_type: "album".into(),
+                    decorations: Decorations { identity: Some(Identity { name: "A1".into() }), ..Default::default() },
+                }),
+            },
+            2_200,
+        );
+        assert!(dc.queue_changed);
+        assert_eq!(r.queue.as_ref().and_then(|q| q.context.as_ref()).map(|c| c.title.as_str()), Some("A1"));
+
+        // PlaybackState with context: None clears stale context.
+        r.apply(
+            WsEvent::PlaybackState {
+                status: "paused".into(),
+                audio_quality: None,
+                item: None,
+                context: None,
+                position: None,
+                volume: None,
+                is_active: true,
+                options: None,
+            },
+            2_300,
+        );
+        assert!(r.context.is_none());
+        assert!(r.state.context_uri.is_none());
+    }
+
+    #[test]
+    fn format_exit_error_reads_tail_and_handles_expiry() {
+        assert!(format_exit_error(Some(EXIT_CODE_EXPIRED), Path::new("/nonexistent")).to_lowercase().contains("expired"));
+        let dir = std::env::temp_dir().join(format!("mf-soloist-log-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("soloist.log");
+        let mut content = "2026-01-01 Error: old error before filler\n".to_owned();
+        content.push_str(&"2026-01-01 info: ok\n".repeat(4_000));
+        content.push_str("2026-01-01 Error: latest failure\n");
+        std::fs::write(&log, content).unwrap();
+        let msg = format_exit_error(Some(1), &log);
+        assert!(msg.contains("latest failure"), "got: {msg}");
+        assert!(!msg.contains("old error"), "should only inspect log tail: {msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct SlowFailConnect {
+        calls: Arc<Mutex<Vec<String>>>,
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    impl ConnectBridge for SlowFailConnect {
+        fn resolve_device_id(&self, _raw: String, _name: String) -> BoxFuture<Option<String>> {
+            let calls = self.calls.clone();
+            let started = self.started.clone();
+            Box::pin(async move {
+                calls.lock().unwrap().push("resolve".into());
+                started.notify_one();
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Some("dev-1".into())
+            })
+        }
+
+        fn play_on_device(&self, _device_id: String, req: PlayRequest, _shuffle: bool) -> BoxFuture<Result<(), String>> {
+            let calls = self.calls.clone();
+            let uri = req.offset_uri.unwrap_or_default();
+            Box::pin(async move {
+                calls.lock().unwrap().push(format!("play:{uri}"));
+                if uri.contains("slow-fail") {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    return Err("boom".into());
+                }
+                Ok(())
+            })
+        }
+
+        fn transfer_to_device(&self, _device_id: String, _play: bool) -> BoxFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn on_device_id(&self, _device_id: String) {}
+        fn on_queue_changed(&self) {}
+    }
+
+    #[tokio::test]
+    async fn runtime_task_load_is_nonblocking_and_cancels_stale_fallback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (_tx, mut rx) = ws.split();
+            let mut cmds = Vec::new();
+            while let Some(Ok(frame)) = rx.next().await {
+                if let WsMessage::Text(text) = frame {
+                    let v: Value = serde_json::from_str(&text).unwrap();
+                    let cmd = v["command"].as_str().unwrap_or("").to_owned();
+                    let uri = v["uri"].as_str().unwrap_or("").to_owned();
+                    cmds.push(if uri.is_empty() { cmd } else { format!("{cmd}:{uri}") });
+                } else if matches!(frame, WsMessage::Close(_)) {
+                    break;
+                }
+            }
+            cmds
+        });
+
+        let (ws_stream, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let child = tokio::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let (actions_tx, actions_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (stopped_tx, mut stopped_rx) = watch::channel(false);
+        let (status_tx, _status_rx) = watch::channel(SoloistState::Starting);
+        let (queue_tx, _queue_rx) = watch::channel(None);
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let connect: Arc<dyn ConnectBridge> = Arc::new(SlowFailConnect {
+            calls: calls.clone(),
+            started: started.clone(),
+        });
+
+        let task = RuntimeTask {
+            child,
+            actions_rx,
+            stop_rx,
+            stopped_tx,
+            shutting_down: shutting_down.clone(),
+            notify: Arc::new(|_| {}),
+            connect,
+            status_tx,
+            queue_tx,
+            device_id: Arc::new(Mutex::new("raw".into())),
+            raw_device_id: "raw".into(),
+            device_name: "Test".into(),
+            version: "1".into(),
+            initial_volume: 32768,
+            data_dir: std::env::temp_dir(),
+            log_file: std::env::temp_dir().join("unused.log"),
+        };
+        tokio::spawn(task.run(ws_stream));
+
+        // 1. Trigger slow-failing load A.
+        actions_tx
+            .send(SoloistAction::Command(crate::engine::PlayerCommand::Load(LoadSpec {
+                context_uri: Some("spotify:playlist:p".into()),
+                offset_uri: Some("spotify:track:slow-fail".into()),
+                play: true,
+                ..LoadSpec::default()
+            })))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), started.notified()).await.unwrap();
+
+        // 2. While load A is blocked in Connect, send Volume + load B immediately.
+        actions_tx.send(SoloistAction::Command(crate::engine::PlayerCommand::Volume(65535))).unwrap();
+        actions_tx
+            .send(SoloistAction::Command(crate::engine::PlayerCommand::Load(LoadSpec {
+                context_uri: Some("spotify:playlist:p".into()),
+                offset_uri: Some("spotify:track:winner".into()),
+                play: true,
+                ..LoadSpec::default()
+            })))
+            .unwrap();
+
+        // Wait long enough for A's slow failure to finish if it weren't cancelled.
+        tokio::time::sleep(Duration::from_millis(550)).await;
+
+        // 3. Shut down cleanly and confirm stopped_rx signals completion.
+        shutting_down.store(true, Ordering::SeqCst);
+        let _ = stop_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(5), stopped_rx.wait_for(|d| *d)).await.unwrap().unwrap();
+
+        let cmds = server.await.unwrap();
+        assert!(cmds.iter().any(|c| c == "set_volume"), "volume must not be blocked by load: {cmds:?}");
+        assert!(
+            !cmds.iter().any(|c| c == "play:spotify:track:slow-fail"),
+            "stale failed load must not emit fallback WS play: {cmds:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_task_exits_on_ws_close_frame_and_signals_stopped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut tx, mut rx) = ws.split();
+            let _ = rx.next().await;
+            let _ = tx.send(WsMessage::Close(None)).await;
+        });
+
+        let (ws_stream, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let child = tokio::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let (_actions_tx, actions_rx) = mpsc::unbounded_channel();
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let (stopped_tx, mut stopped_rx) = watch::channel(false);
+        let (status_tx, status_rx) = watch::channel(SoloistState::Starting);
+        let (queue_tx, _queue_rx) = watch::channel(None);
+        let ended = Arc::new(AtomicBool::new(false));
+        let ended_flag = ended.clone();
+        let connect: Arc<dyn ConnectBridge> = Arc::new(SlowFailConnect {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            started: Arc::new(tokio::sync::Notify::new()),
+        });
+
+        let task = RuntimeTask {
+            child,
+            actions_rx,
+            stop_rx,
+            stopped_tx,
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(move |ev| {
+                if matches!(ev, EngineEvent::SessionEnded) {
+                    ended_flag.store(true, Ordering::SeqCst);
+                }
+            }),
+            connect,
+            status_tx,
+            queue_tx,
+            device_id: Arc::new(Mutex::new("raw".into())),
+            raw_device_id: "raw".into(),
+            device_name: "Test".into(),
+            version: "1".into(),
+            initial_volume: 32768,
+            data_dir: std::env::temp_dir(),
+            log_file: std::env::temp_dir().join("unused.log"),
+        };
+        tokio::spawn(task.run(ws_stream));
+        tokio::time::timeout(Duration::from_secs(5), stopped_rx.wait_for(|d| *d)).await.unwrap().unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+        assert_eq!(status_rx.borrow().as_str(), "error");
     }
 }
