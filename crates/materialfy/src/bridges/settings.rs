@@ -100,6 +100,8 @@ pub mod qobject {
         #[qproperty(bool, audio_cache, cxx_name = "audioCache", READ, WRITE = set_audio_cache, NOTIFY = audio_cache_changed)]
         #[qproperty(i32, audio_cache_mb, cxx_name = "audioCacheMb", READ, WRITE = set_audio_cache_mb, NOTIFY = audio_cache_mb_changed)]
         #[qproperty(bool, playback_authorized, cxx_name = "playbackAuthorized", READ, WRITE = set_playback_authorized, NOTIFY = playback_authorized_changed)]
+        #[qproperty(QString, playback_backend, cxx_name = "playbackBackend", READ, WRITE = set_playback_backend, NOTIFY = playback_backend_changed)]
+        #[qproperty(QString, soloist_path, cxx_name = "soloistPath", READ, WRITE = set_soloist_path, NOTIFY = soloist_path_changed)]
         #[qproperty(f64, playback_speed, cxx_name = "playbackSpeed", READ, WRITE = set_playback_speed, NOTIFY = playback_speed_changed)]
         #[qproperty(i32, crossfade, READ, WRITE = set_crossfade, NOTIFY = crossfade_changed)]
         #[qproperty(bool, dj_voice, cxx_name = "djVoice", READ, WRITE = set_dj_voice, NOTIFY = dj_voice_changed)]
@@ -143,6 +145,14 @@ pub mod qobject {
         #[qproperty(QString, proxy_error, cxx_name = "proxyError", READ, NOTIFY = proxy_state_changed)]
         /// свой токен Musixmatch сохранён (сам токен в QML не попадает)
         #[qproperty(bool, musixmatch_token_set, cxx_name = "musixmatchTokenSet", READ, NOTIFY = musixmatch_token_set_changed)]
+        #[qproperty(bool, soloist_supported, cxx_name = "soloistSupported", READ, NOTIFY = soloist_changed)]
+        #[qproperty(bool, soloist_installed, cxx_name = "soloistInstalled", READ, NOTIFY = soloist_changed)]
+        #[qproperty(QString, soloist_version, cxx_name = "soloistVersion", READ, NOTIFY = soloist_changed)]
+        #[qproperty(QString, soloist_binary_path, cxx_name = "soloistBinaryPath", READ, NOTIFY = soloist_changed)]
+        #[qproperty(bool, soloist_key_set, cxx_name = "soloistKeySet", READ, NOTIFY = soloist_changed)]
+        #[qproperty(QString, soloist_state, cxx_name = "soloistState", READ, NOTIFY = soloist_changed)]
+        #[qproperty(QString, soloist_error, cxx_name = "soloistError", READ, NOTIFY = soloist_changed)]
+        #[qproperty(QString, soloist_device_name, cxx_name = "soloistDeviceName", READ, NOTIFY = soloist_changed)]
         /// «Web API ограничен…» (429/QUOTA_EXCEEDED); пусто — ограничений нет.
         #[qproperty(QString, web_api_limit, cxx_name = "webApiLimit", READ, NOTIFY = web_api_limit_changed)]
         #[qproperty(bool, system_reduced_motion, cxx_name = "systemReducedMotion", READ, CONSTANT)]
@@ -213,6 +223,8 @@ pub mod qobject {
         fn set_audio_cache(self: Pin<&mut Settings>, value: bool);
         fn set_audio_cache_mb(self: Pin<&mut Settings>, value: i32);
         fn set_playback_authorized(self: Pin<&mut Settings>, value: bool);
+        fn set_playback_backend(self: Pin<&mut Settings>, value: QString);
+        fn set_soloist_path(self: Pin<&mut Settings>, value: QString);
         fn set_playback_speed(self: Pin<&mut Settings>, value: f64);
         fn set_crossfade(self: Pin<&mut Settings>, value: i32);
         fn set_dj_voice(self: Pin<&mut Settings>, value: bool);
@@ -422,6 +434,12 @@ pub mod qobject {
         #[cxx_name = "playbackAuthorizedChanged"]
         fn playback_authorized_changed(self: Pin<&mut Settings>);
         #[qsignal]
+        #[cxx_name = "playbackBackendChanged"]
+        fn playback_backend_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "soloistPathChanged"]
+        fn soloist_path_changed(self: Pin<&mut Settings>);
+        #[qsignal]
         #[cxx_name = "playbackSpeedChanged"]
         fn playback_speed_changed(self: Pin<&mut Settings>);
         #[qsignal]
@@ -521,6 +539,9 @@ pub mod qobject {
         #[cxx_name = "musixmatchTokenSetChanged"]
         fn musixmatch_token_set_changed(self: Pin<&mut Settings>);
         #[qsignal]
+        #[cxx_name = "soloistChanged"]
+        fn soloist_changed(self: Pin<&mut Settings>);
+        #[qsignal]
         #[cxx_name = "webApiLimitChanged"]
         fn web_api_limit_changed(self: Pin<&mut Settings>);
 
@@ -556,6 +577,21 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setMusixmatchToken"]
         fn set_musixmatch_token(self: Pin<&mut Settings>, token: &QString);
+        #[qinvokable]
+        #[cxx_name = "setSoloistApiKey"]
+        fn set_soloist_api_key(self: Pin<&mut Settings>, key: &QString);
+        #[qinvokable]
+        #[cxx_name = "downloadSoloist"]
+        fn download_soloist(self: Pin<&mut Settings>);
+        #[qinvokable]
+        #[cxx_name = "refreshSoloist"]
+        fn refresh_soloist(self: Pin<&mut Settings>);
+        #[qinvokable]
+        #[cxx_name = "useSoloist"]
+        fn use_soloist(self: Pin<&mut Settings>);
+        #[qinvokable]
+        #[cxx_name = "openSoloistDocs"]
+        fn open_soloist_docs(self: &Settings);
         #[qinvokable]
         #[cxx_name = "applyProxy"]
         fn apply_proxy(self: Pin<&mut Settings>, mode: &QString, host: &QString, port: &QString, username: &QString, password: &QString);
@@ -628,6 +664,14 @@ macro_rules! settings {
             proxy_state: QString,
             proxy_error: QString,
             musixmatch_token_set: bool,
+            soloist_supported: bool,
+            soloist_installed: bool,
+            soloist_version: QString,
+            soloist_binary_path: QString,
+            soloist_key_set: bool,
+            soloist_state: QString,
+            soloist_error: QString,
+            soloist_device_name: QString,
             web_api_limit: QString,
             system_reduced_motion: bool,
             system_taskbar_theme: QString,
@@ -645,6 +689,14 @@ macro_rules! settings {
                     proxy_state: QString::default(),
                     proxy_error: QString::default(),
                     musixmatch_token_set: false,
+                    soloist_supported: false,
+                    soloist_installed: false,
+                    soloist_version: QString::default(),
+                    soloist_binary_path: QString::default(),
+                    soloist_key_set: false,
+                    soloist_state: QString::from("stopped"),
+                    soloist_error: QString::default(),
+                    soloist_device_name: QString::default(),
                     web_api_limit: QString::default(),
                     system_reduced_motion: mf_platform::system::reduced_motion(),
                     system_taskbar_theme: QString::from(match mf_platform::system::taskbar_dark() {
@@ -759,6 +811,8 @@ settings! {
     audio_cache: bool = AudioCache, set_audio_cache, audio_cache_changed;
     audio_cache_mb: i32 = AudioCacheMb, set_audio_cache_mb, audio_cache_mb_changed;
     playback_authorized: bool = PlaybackAuthorized, set_playback_authorized, playback_authorized_changed;
+    playback_backend: QString = PlaybackBackend, set_playback_backend, playback_backend_changed;
+    soloist_path: QString = SoloistPath, set_soloist_path, soloist_path_changed;
     playback_speed: f64 = PlaybackSpeed, set_playback_speed, playback_speed_changed;
     crossfade: i32 = Crossfade, set_crossfade, crossfade_changed;
     dj_voice: bool = DjVoice, set_dj_voice, dj_voice_changed;
@@ -909,6 +963,30 @@ impl qobject::Settings {
         ctx().services.auth.set_musixmatch_token(&token.to_string());
     }
 
+    fn set_soloist_api_key(self: Pin<&mut Self>, key: &QString) {
+        ctx().services.auth.set_soloist_api_key(&key.to_string());
+    }
+
+    fn download_soloist(self: Pin<&mut Self>) {
+        ctx().services.auth.download_soloist();
+    }
+
+    fn refresh_soloist(self: Pin<&mut Self>) {
+        ctx().services.auth.refresh_soloist();
+    }
+
+    fn use_soloist(self: Pin<&mut Self>) {
+        ctx().services.auth.use_soloist();
+    }
+
+    fn open_soloist_docs(&self) {
+        ctx().rt.spawn_blocking(|| {
+            if let Err(error) = sf_services::open_soloist_docs() {
+                tracing::warn!("could not open Soloist docs: {error:#}");
+            }
+        });
+    }
+
     fn apply_proxy(
         self: Pin<&mut Self>,
         mode: &QString,
@@ -942,6 +1020,31 @@ impl qobject::Settings {
         if self.musixmatch_token_set != snapshot.musixmatch_token_set {
             self.as_mut().rust_mut().musixmatch_token_set = snapshot.musixmatch_token_set;
             self.as_mut().musixmatch_token_set_changed();
+        }
+        let s_version = QString::from(snapshot.soloist_version.as_str());
+        let s_bin = QString::from(snapshot.soloist_binary_path.as_str());
+        let s_state = QString::from(snapshot.soloist_state.as_str());
+        let s_error = QString::from(snapshot.soloist_error.as_str());
+        let s_name = QString::from(snapshot.soloist_device_name.as_str());
+        if self.soloist_supported != snapshot.soloist_supported
+            || self.soloist_installed != snapshot.soloist_installed
+            || self.soloist_version != s_version
+            || self.soloist_binary_path != s_bin
+            || self.soloist_key_set != snapshot.soloist_key_set
+            || self.soloist_state != s_state
+            || self.soloist_error != s_error
+            || self.soloist_device_name != s_name
+        {
+            let mut this = self.as_mut().rust_mut();
+            this.soloist_supported = snapshot.soloist_supported;
+            this.soloist_installed = snapshot.soloist_installed;
+            this.soloist_version = s_version;
+            this.soloist_binary_path = s_bin;
+            this.soloist_key_set = snapshot.soloist_key_set;
+            this.soloist_state = s_state;
+            this.soloist_error = s_error;
+            this.soloist_device_name = s_name;
+            self.as_mut().soloist_changed();
         }
     }
 

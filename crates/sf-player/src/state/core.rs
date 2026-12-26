@@ -363,6 +363,12 @@ pub struct Core {
     pub(crate) last_unavailable_reconnect: Option<Instant>,
     /// ключ не выдан и после переподключения, а играть с тех пор так ничего и не начало
     key_refused_reconnects: u8,
+    /// Spotify repeatedly refused audio decryption keys for this account (librespot#1649)
+    pub audio_key_refused: bool,
+    /// Whether the active local engine supports ClearQueue + AddToQueue queue rewriting.
+    pub local_queue_editable: bool,
+    /// Whether the active local engine is Spotify Soloist.
+    pub local_is_soloist: bool,
     /// громкость, которую движок ещё не подтвердил
     pub(crate) pending_local_volume: Option<(u16, Instant)>,
     pub(crate) pending_local_position: Option<(u32, Instant)>,
@@ -469,6 +475,9 @@ impl Core {
             unavailable_at: Vec::new(),
             last_unavailable_reconnect: None,
             key_refused_reconnects: 0,
+            audio_key_refused: false,
+            local_queue_editable: true,
+            local_is_soloist: false,
             pending_local_volume: None,
             pending_local_position: None,
             volume: crate::volume_to_u16(volume),
@@ -641,7 +650,8 @@ impl Core {
 
     /// Контекст, показанный как играющий, включая ещё не подтверждённый запуск.
     pub fn playing_context_uri(&self) -> Option<String> {
-        let remote = self.remote.as_ref().and_then(|remote| remote.state.context_uri.clone());
+        let local_ctx = self.local.is_active().then(|| self.local.context_uri.clone()).flatten();
+        let remote = local_ctx.or_else(|| self.remote.as_ref().and_then(|remote| remote.state.context_uri.clone()));
         if let Some(assumed) = &self.assumed_context {
             let held = assumed.at.elapsed() < ASSUMED_CONTEXT_HOLD;
             // ответ опроса, начатого до запуска, ещё рассказывает старую историю
@@ -836,13 +846,17 @@ impl Core {
             let position_ms = match self.pending_local_position {
                 Some((position, at)) if at.elapsed() < OPTIMISTIC_HOLD => {
                     if self.local.playback == Playback::Playing {
-                        let elapsed = crate::engine::fx::track_elapsed_ms(at.elapsed());
+                        let elapsed = if self.local_is_soloist {
+                            at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
+                        } else {
+                            crate::engine::fx::track_elapsed_ms(at.elapsed())
+                        };
                         position.saturating_add(elapsed).min(track.duration_ms.max(position))
                     } else {
                         position
                     }
                 }
-                _ => self.local.position_now(),
+                _ => self.local.position_now_with_fx(!self.local_is_soloist),
             };
             return Some(NowPlaying {
                 local: true,
@@ -1070,6 +1084,7 @@ impl Core {
         }
         if state.playback == Playback::Playing && !state.loading && state.error.is_none() {
             self.key_refused_reconnects = 0;
+            self.audio_key_refused = false;
         }
         if let Some(error) = &state.error
             && self.local.error.as_deref() != Some(error.as_str())
@@ -1107,6 +1122,7 @@ impl Core {
                     if key_refused && self.key_refused_reconnects >= 1 {
                         // и новая сессия без ключа: так Spotify обходится с аккаунтами, заведёнными с 2024–2025
                         // (librespot#1649), — переподключение не поможет, говорим как есть
+                        self.audio_key_refused = true;
                         self.notice(mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT));
                     } else {
                         self.notice(mf_i18n::t("Spotify audio dropped out. Reconnecting playback…"));
@@ -1632,7 +1648,7 @@ impl Core {
 
     /// Только у локального плеера очередь можно переписать (ClearQueue + AddToQueue).
     pub fn queue_locally_reorderable(&self) -> bool {
-        self.local.is_active() && matches!(self.target(), Target::Local)
+        self.local_queue_editable && self.local.is_active() && matches!(self.target(), Target::Local)
     }
 
     pub fn can_clear_queue(&self) -> bool {
@@ -2793,9 +2809,11 @@ impl Core {
         }
     }
 
-    /// Smart Shuffle можно включить: играет плейлист на этом ПК (удалённым устройствам линзу не передать).
+    /// Smart Shuffle можно включить: играет плейлист на этом ПК (удалённым устройствам и Soloist линзу не передать).
     pub fn smart_shuffle_available(&self) -> bool {
-        self.target() == Target::Local && self.playing_context_uri().is_some_and(|uri| smart_capable(&uri))
+        !self.local_is_soloist
+            && self.target() == Target::Local
+            && self.playing_context_uri().is_some_and(|uri| smart_capable(&uri))
     }
 
     pub fn smart_shuffle(&self) -> bool {
@@ -2975,6 +2993,8 @@ impl Core {
         self.resume_context = None;
         self.resume_queue.clear();
         self.requeue = None;
+        self.audio_key_refused = false;
+        self.key_refused_reconnects = 0;
         self.session_dirty = true;
     }
 
@@ -3451,7 +3471,7 @@ fn error_is_no_device(error: Option<&str>) -> bool {
 /// Ошибка движка (LocalState.error — непереведённый английский, его сравнивает ядро) → текст интерфейса.
 /// Ключ не выдан и новой сессии.
 pub(crate) const KEY_REFUSED_FOR_ACCOUNT: &str =
-    "Spotify doesn't give this account the keys to play on this computer. Pick another device to play on";
+    "Spotify doesn't give this account the keys to play on this computer. Switch to Spotify Soloist in Playback settings or pick another device";
 
 pub(crate) fn engine_error_text(error: &str) -> String {
     use crate::engine::{player, sink};

@@ -78,6 +78,26 @@ pub fn audio_cache_dir() -> PathBuf {
     cache_dir().join("audio")
 }
 
+/// Spotify Soloist root directory (binary + persistent data): app_data_dir()/soloist.
+pub fn soloist_dir() -> PathBuf {
+    app_data_dir().join("soloist")
+}
+
+/// Managed Spotify Soloist executable directory: app_data_dir()/soloist/bin.
+pub fn soloist_bin_dir() -> PathBuf {
+    soloist_dir().join("bin")
+}
+
+/// Persistent Spotify Soloist data directory (--data-dir): app_data_dir()/soloist/data.
+pub fn soloist_data_dir() -> PathBuf {
+    soloist_dir().join("data")
+}
+
+/// Spotify Soloist audio cache directory (--cache-dir): cache_dir()/soloist.
+pub fn soloist_cache_dir() -> PathBuf {
+    cache_dir().join("soloist")
+}
+
 /// Кэш «Любимых треков» аккаунта: cache_dir()/liked/<account>.json.
 pub fn liked_cache_file(account_id: &str) -> PathBuf {
     cache_subdir("liked").join(format!("{}.json", safe_name(account_id)))
@@ -142,7 +162,7 @@ fn cache_usage_in(root: &Path) -> CacheUsage {
     for entry in entries.flatten() {
         let size = tree_size(&entry.path());
         match entry.file_name().to_str().unwrap_or("") {
-            "audio" => usage.audio += size,
+            "audio" | "soloist" => usage.audio += size,
             "playlists" | "liked" => usage.playlists += size,
             "lyrics" => usage.lyrics += size,
             _ => usage.covers += size,
@@ -281,7 +301,10 @@ mod tests {
         assert!(!volume_dir().starts_with(&cache));
         assert!(!history_file().starts_with(&cache));
         assert!(!settings_ini_file(None).starts_with(&cache));
+        assert!(!soloist_dir().starts_with(&cache));
+        assert!(!soloist_data_dir().starts_with(&cache));
         assert!(audio_cache_dir().starts_with(&cache));
+        assert!(soloist_cache_dir().starts_with(&cache));
     }
 
     #[test]

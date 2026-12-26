@@ -63,6 +63,11 @@ pub struct EngineConfig {
     pub eq: super::eq::SharedEq,
     /// Proxy used by the Web API client. Librespot only uses the HTTP form.
     pub proxy: sf_auth::ProxyConfig,
+    /// Connect librespot only as a hidden observer (no audio output, invisible in Spotify Connect).
+    pub observer_only: bool,
+    /// When set, Spotify Soloist handles local audio playback while librespot runs as a hidden
+    /// session observer (for library, playlists, metadata, lyrics, and Connect cluster control).
+    pub soloist: Option<super::soloist::SoloistConfig>,
 }
 
 impl EngineConfig {
@@ -70,6 +75,12 @@ impl EngineConfig {
     /// recognising this computer across restarts.
     pub fn device_id(&self) -> String {
         hex(&Sha1::digest(self.device_name.as_bytes()))
+    }
+
+    /// Distinct internal Connect device id for the hidden observer session when Soloist
+    /// owns the visible device on this computer.
+    pub fn observer_device_id(&self) -> String {
+        hex(&Sha1::digest(format!("materialfy-observer:{}", self.device_name).as_bytes()))
     }
 
     pub fn open_cache(&self) -> Result<Cache> {
@@ -194,6 +205,11 @@ pub struct LocalState {
     /// The DJ is saying a line around the track; the track's position
     /// holds still meanwhile.
     pub narrating: bool,
+    /// Optional codec label reported by the active local backend (e.g. "FLAC 24-bit" from Soloist).
+    /// When `None`, the actor derives the label from the configured librespot bitrate.
+    pub codec: Option<String>,
+    /// Current playback context URI reported directly by the local backend (Soloist).
+    pub context_uri: Option<String>,
 }
 
 /// What local playback was doing when its session ended, so the engine
@@ -222,9 +238,19 @@ impl LocalState {
 
     /// The position now, interpolated from the last report while playing.
     pub fn position_now(&self) -> u32 {
+        self.position_now_with_fx(true)
+    }
+
+    /// The position now; when `apply_fx_speed` is false (Soloist), interpolates at 1× wall time
+    /// instead of scaling by librespot's software playback-speed stretch.
+    pub fn position_now_with_fx(&self, apply_fx_speed: bool) -> u32 {
         match (self.playback, self.position_at) {
             (Playback::Playing, Some(at)) => {
-                let elapsed = super::fx::track_elapsed_ms(at.elapsed());
+                let elapsed = if apply_fx_speed {
+                    super::fx::track_elapsed_ms(at.elapsed())
+                } else {
+                    at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
+                };
                 let limit = self
                     .track
                     .as_ref()
@@ -373,27 +399,191 @@ pub type ClusterPushes = librespot_core::dealer::manager::BoxedStreamResult<
     librespot_protocol::connect::ClusterUpdate,
 >;
 
+enum EngineMode {
+    Player {
+        player: Arc<Player>,
+        spirc: Arc<Spirc>,
+        mixer: Arc<dyn Mixer>,
+        audio: Arc<AudioControl>,
+    },
+    Observer {
+        stop: tokio::sync::watch::Sender<bool>,
+        empty_playback: tokio::sync::watch::Receiver<Option<Arc<librespot_protocol::player::PlayerState>>>,
+    },
+}
+
 pub struct Engine {
-    player: Arc<Player>,
-    spirc: Arc<Spirc>,
-    /// Cluster pushes subscribed before Spirc started the dealer, until the
+    mode: EngineMode,
+    /// Cluster pushes subscribed before Spirc/observer started the dealer, until the
     /// app takes them: once the dealer is launching, a new subscription
     /// fails with "Builder wasn't available".
     cluster_pushes: Arc<Mutex<Option<ClusterPushes>>>,
     session: Session,
-    mixer: Arc<dyn Mixer>,
     device_id: String,
     state: Arc<Mutex<LocalState>>,
     /// What was playing when the session ended on its own.
     interrupted: Arc<Mutex<Option<Interrupted>>>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
-    audio: Arc<AudioControl>,
 }
 
 impl Engine {
-    /// Переиспользуемые креды librespot после Spirc::new (патч форка: Cache::with_memory_credentials).
+    /// Переиспользуемые креды librespot после входа (патч форка: Cache::with_memory_credentials).
     pub fn credentials(&self) -> Option<Credentials> {
         self.session.cache().and_then(|cache| cache.credentials())
+    }
+
+    /// Connects a hidden librespot session observer (no audio output, invisible in Spotify Connect
+    /// device pickers) for library/catalog/lyrics reads and Connect cluster control alongside Soloist.
+    pub async fn connect_observer(
+        config: &EngineConfig,
+        proxy: Option<reqwest::Url>,
+        credentials: Credentials,
+        cache: Cache,
+    ) -> Result<Self> {
+        if !playback_allowed() {
+            anyhow::bail!(mf_i18n::t(PREMIUM_REQUIRED));
+        }
+        match with_deadline(
+            CONNECT_TIMEOUT,
+            Self::connect_observer_session(config, proxy, credentials, cache),
+        )
+        .await
+        {
+            Ok(Ok(engine)) => Ok(engine),
+            Ok(Err(error)) => {
+                tracing::error!("observer session connect failed: {error:#}");
+                Err(anyhow!(friendly_connect_error(&error)))
+            }
+            Err(_) => Err(anyhow!(mf_i18n::t(CONNECT_TIMED_OUT))),
+        }
+    }
+
+    async fn connect_observer_session(
+        config: &EngineConfig,
+        proxy: Option<reqwest::Url>,
+        credentials: Credentials,
+        cache: Cache,
+    ) -> Result<Self> {
+        use futures::StreamExt;
+        use librespot_core::dealer::protocol::Message;
+        use librespot_protocol::connect::{Capabilities, Device, DeviceInfo, MemberType, PutStateReason, PutStateRequest};
+        use librespot_protocol::devices::DeviceType as ProtoDeviceType;
+        use librespot_protocol::player::PlayerState as ProtoPlayerState;
+        use protobuf::{EnumOrUnknown, MessageField};
+
+        let device_id = config.observer_device_id();
+        let session_config = SessionConfig {
+            client_id: sf_auth::PLAYBACK_CLIENT_ID.to_owned(),
+            device_id: device_id.clone(),
+            autoplay: Some(config.autoplay),
+            proxy,
+            ..SessionConfig::default()
+        };
+        let session = Session::new(session_config, Some(cache));
+        let cluster_pushes = match session.dealer().listen_for(
+            "hm://connect-state/v1/cluster",
+            Message::from_raw::<librespot_protocol::connect::ClusterUpdate>,
+        ) {
+            Ok(pushes) => Some(pushes),
+            Err(error) => {
+                tracing::debug!("observer cluster pushes unavailable: {error}");
+                None
+            }
+        };
+        let mut connection_ids = session
+            .dealer()
+            .listen_for("hm://pusher/v1/connections/", |msg: Message| {
+                msg.headers
+                    .get("Spotify-Connection-Id")
+                    .cloned()
+                    .ok_or_else(|| librespot_core::Error::invalid_argument("missing connection id"))
+            })
+            .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
+
+        let _ = session.spclient().client_token().await;
+        session
+            .connect(credentials, true)
+            .await
+            .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
+        let _ = session.login5().auth_token().await;
+        session
+            .dealer()
+            .start()
+            .await
+            .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
+
+        let put_state = PutStateRequest {
+            member_type: EnumOrUnknown::new(MemberType::CONNECT_STATE),
+            put_state_reason: EnumOrUnknown::new(PutStateReason::NEW_DEVICE),
+            device: MessageField::some(Device {
+                device_info: MessageField::some(DeviceInfo {
+                    can_play: false,
+                    name: config.device_name.clone(),
+                    device_id: device_id.clone(),
+                    device_type: EnumOrUnknown::new(ProtoDeviceType::OBSERVER),
+                    client_id: session.client_id(),
+                    capabilities: MessageField::some(Capabilities {
+                        can_be_player: false,
+                        is_observable: false,
+                        is_controllable: false,
+                        hidden: true,
+                        needs_full_player_state: true,
+                        supports_gzip_pushes: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                player_state: MessageField::some(ProtoPlayerState {
+                    session_id: session.session_id(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let (_, empty_playback) = tokio::sync::watch::channel(None);
+        let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let bg_session = session.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    update = connection_ids.next() => {
+                        let Some(result) = update else { break };
+                        if let Ok(conn_id) = result {
+                            bg_session.set_connection_id(&conn_id);
+                            if let Err(err) = bg_session.spclient().put_connect_state_request(&put_state).await {
+                                tracing::debug!("observer put_connect_state failed: {err}");
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = bg_session.spclient().delete_connect_state_request().await;
+        });
+
+        let state = Arc::new(Mutex::new(LocalState {
+            connected: true,
+            username: session.username(),
+            volume: config.initial_volume,
+            ..LocalState::default()
+        }));
+
+        Ok(Self {
+            mode: EngineMode::Observer { stop: stop_tx, empty_playback },
+            cluster_pushes: Arc::new(Mutex::new(cluster_pushes)),
+            session,
+            device_id,
+            state,
+            interrupted: Arc::default(),
+            shutting_down,
+        })
     }
     /// Connects to Spotify and announces this device on Spotify Connect.
     /// Не дольше `CONNECT_TIMEOUT`; без Premium (если тип аккаунта известен) — сразу отказ.
@@ -560,17 +750,23 @@ impl Engine {
         });
 
         Ok(Self {
-            player,
-            spirc: Arc::new(spirc),
+            mode: EngineMode::Player {
+                player,
+                spirc: Arc::new(spirc),
+                mixer,
+                audio,
+            },
             cluster_pushes: Arc::new(Mutex::new(cluster_pushes)),
             session,
-            mixer,
             device_id,
             state,
             interrupted,
             shutting_down,
-            audio,
         })
+    }
+
+    pub fn is_observer(&self) -> bool {
+        matches!(self.mode, EngineMode::Observer { .. })
     }
 
     /// Playback state to resume after replacing this engine.
@@ -603,7 +799,10 @@ impl Engine {
     pub fn playback_state(
         &self,
     ) -> tokio::sync::watch::Receiver<Option<Arc<librespot_protocol::player::PlayerState>>> {
-        self.spirc.playback_state()
+        match &self.mode {
+            EngineMode::Player { spirc, .. } => spirc.playback_state(),
+            EngineMode::Observer { empty_playback, .. } => empty_playback.clone(),
+        }
     }
 
     /// What this engine is heard at, kept past the engine itself: the next
@@ -618,10 +817,13 @@ impl Engine {
     /// engine is heard at it from now on. Connect is told on release, not
     /// while the slider is still moving.
     fn note_volume(&self, volume: u16, preview: bool) -> Result<()> {
-        self.mixer.set_volume(volume);
+        let EngineMode::Player { spirc, mixer, .. } = &self.mode else {
+            return Ok(());
+        };
+        mixer.set_volume(volume);
         self.state.lock().unwrap_or_else(|p| p.into_inner()).volume = volume;
         if !preview {
-            self.spirc.set_volume(volume)?;
+            spirc.set_volume(volume)?;
         }
         Ok(())
     }
@@ -696,12 +898,23 @@ impl Engine {
     pub fn shutdown(&self) {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.spirc.shutdown();
-        self.player.stop();
+        match &self.mode {
+            EngineMode::Player { spirc, player, .. } => {
+                let _ = spirc.shutdown();
+                player.stop();
+            }
+            EngineMode::Observer { stop, .. } => {
+                let _ = stop.send(true);
+                self.session.shutdown();
+            }
+        }
     }
 
     pub fn resume_point(&self) -> Option<PlaybackResume> {
-        if let Some(snapshot) = self.spirc.disconnected_playback() {
+        let EngineMode::Player { spirc, .. } = &self.mode else {
+            return None;
+        };
+        if let Some(snapshot) = spirc.disconnected_playback() {
             return Some(PlaybackResume::Session(snapshot));
         }
         self.interrupted().map(|interrupted| {
@@ -715,31 +928,39 @@ impl Engine {
     }
 
     pub fn resume(&self, resume: PlaybackResume) -> Result<()> {
+        let EngineMode::Player { spirc, .. } = &self.mode else {
+            return Ok(());
+        };
         match resume {
             PlaybackResume::Session(snapshot) => {
-                self.spirc.restore_playback(snapshot).map_err(Into::into)
+                spirc.restore_playback(snapshot).map_err(Into::into)
             }
             PlaybackResume::Track(spec) => self.command(PlayerCommand::Load(spec)),
         }
     }
 
     pub fn command(&self, command: PlayerCommand) -> Result<()> {
+        let EngineMode::Player { audio, .. } = &self.mode else {
+            return Ok(());
+        };
         let interrupts_audio = command_interrupts_audio(
             &self.state.lock().unwrap_or_else(|p| p.into_inner()),
             &command,
         );
         if interrupts_audio {
-            self.audio.interrupt();
+            audio.interrupt();
         }
         let result = self.send_command(command);
         if interrupts_audio && result.is_err() {
-            self.audio.stopped();
+            audio.stopped();
         }
         result
     }
 
     fn send_command(&self, command: PlayerCommand) -> Result<()> {
-        let spirc = &self.spirc;
+        let EngineMode::Player { spirc, player, .. } = &self.mode else {
+            return Ok(());
+        };
         match command {
             PlayerCommand::Toggle => spirc.play_pause()?,
             PlayerCommand::Next => spirc.next()?,
@@ -765,7 +986,7 @@ impl Engine {
                 }
             },
             PlayerCommand::Transfer => spirc.transfer(None)?,
-            PlayerCommand::Preload(uri) => self.player.preload(SpotifyUri::from_uri(&uri)?),
+            PlayerCommand::Preload(uri) => player.preload(SpotifyUri::from_uri(&uri)?),
             PlayerCommand::Load(spec) => {
                 let playing_track = same_row_uid(&spirc.playback_state().borrow(), &spec)
                     .map(PlayingTrack::Uid)
@@ -1932,6 +2153,8 @@ mod tests {
             audio_cache_dir: None,
             audio_cache_limit: None,
             proxy: sf_auth::ProxyConfig::Off,
+            observer_only: false,
+            soloist: None,
         };
         let id = config.device_id();
         assert_eq!(id.len(), 40);

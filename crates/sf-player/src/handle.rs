@@ -9,7 +9,7 @@ use sf_api::ApiGateway;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::engine::{EngineConfig, Rootlist};
+use crate::engine::{EngineConfig, Rootlist, SoloistConfig, SoloistState};
 use crate::state::actor::{Actor, Command, Msg, Reconnect, Restart};
 use crate::state::backend::{SpotifyBackend, WebBackend};
 use crate::state::connect::{self, ConnectBackend};
@@ -56,6 +56,7 @@ impl PlayerHandle {
         let host = Arc::new(EngineHost::new(tx.clone()));
         // Connect (состояние, очередь, команды) — через сессию движка; Web API — запасной путь
         let connect = connect::wrap(backend, &host, &tx);
+        host.set_connect_backend(&connect);
         let backend: Arc<dyn WebBackend> = connect.clone();
         let reconnect: Reconnect = {
             let host = host.clone();
@@ -110,10 +111,31 @@ impl PlayerHandle {
 
     // --- локальный движок (librespot) ---------------------------------------------------------
 
-    /// Поднять Engine (Session + Spirc) с кредами; вызывает AuthService после проверки Premium.
+    /// Поднять Engine (librespot или Spotify Soloist + observer) с кредами; вызывает AuthService после проверки Premium.
     /// Ok — устройство готово; reusable — сохранить в слот Playback.
     pub async fn connect_local(&self, credentials: Credentials, config: EngineConfig) -> Result<EngineStarted, String> {
-        self.inner.host.connect(credentials, config, None).await
+        self.inner.host.connect(Some(credentials), config, None).await
+    }
+
+    /// Start Spotify Soloist even without a librespot session (Web API login only).
+    pub async fn connect_soloist_only(&self, mut config: EngineConfig, soloist: SoloistConfig) -> Result<EngineStarted, String> {
+        config.soloist = Some(soloist);
+        self.inner.host.connect(None, config, None).await
+    }
+
+    /// Start or restart Spotify Soloist while keeping the existing librespot session credentials if present.
+    pub async fn start_soloist(&self, config: EngineConfig, soloist: SoloistConfig) -> Result<EngineStarted, String> {
+        self.inner.host.start_soloist_with_existing_session(config, soloist).await
+    }
+
+    /// Watch high-level Spotify Soloist lifecycle status (not installed, needs key, pairing, ready, expired, error).
+    pub fn soloist_status(&self) -> watch::Receiver<SoloistState> {
+        self.inner.host.soloist_status()
+    }
+
+    /// Whether Spotify Soloist is currently running as the local playback engine.
+    pub fn is_soloist(&self) -> bool {
+        self.inner.host.is_soloist()
     }
 
     /// Перезапуск с новыми настройками (битрейт, нормализация, gapless, устройство вывода, кэш, имя)
@@ -136,9 +158,9 @@ impl PlayerHandle {
         self.inner.host.engine().map(|link| link.engine.session().clone())
     }
 
-    /// id Connect-устройства этого ПК (hex(sha1(device_name))), если движок готов.
+    /// id Connect-устройства этого ПК (Soloist или librespot), если движок готов.
     pub fn this_device_id(&self) -> Option<String> {
-        self.inner.host.engine().map(|link| link.engine.device_id().to_owned())
+        self.inner.host.this_device_id()
     }
 
     /// Текст Spotify (color-lyrics) через сессию; Ok(None) — нет текста.

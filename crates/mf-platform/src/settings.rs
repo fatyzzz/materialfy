@@ -124,6 +124,10 @@ pub enum SettingKey {
     AudioCacheMb,
     /// пользователь включил воспроизведение на этом ПК (грант playback выдан)
     PlaybackAuthorized,
+    /// local playback engine: "librespot" | "soloist"
+    PlaybackBackend,
+    /// custom Spotify Soloist executable path ("" = managed binary / PATH)
+    SoloistPath,
     /// скорость воспроизведения 0.5…2.0 (шаг 0.05), без смены высоты тона; меняется на лету
     PlaybackSpeed,
     /// кроссфейд между треками, секунды 0…12 (0 — выкл.); меняется на лету
@@ -207,7 +211,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 96] = [
+    pub const ALL: [SettingKey; 98] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -269,6 +273,8 @@ impl SettingKey {
         SettingKey::AudioCache,
         SettingKey::AudioCacheMb,
         SettingKey::PlaybackAuthorized,
+        SettingKey::PlaybackBackend,
+        SettingKey::SoloistPath,
         SettingKey::PlaybackSpeed,
         SettingKey::Crossfade,
         SettingKey::DjVoice,
@@ -371,6 +377,8 @@ impl SettingKey {
             AudioCache => "audioCache",
             AudioCacheMb => "audioCacheMb",
             PlaybackAuthorized => "playbackAuthorized",
+            PlaybackBackend => "playbackBackend",
+            SoloistPath => "soloistPath",
             PlaybackSpeed => "playbackSpeed",
             Crossfade => "crossfade",
             DjVoice => "djVoice",
@@ -487,6 +495,8 @@ impl SettingKey {
             AudioCache => Bool(true),
             AudioCacheMb => Int(2048),
             PlaybackAuthorized => Bool(false),
+            PlaybackBackend => Str("librespot".into()),
+            SoloistPath => Str(String::new()),
             PlaybackSpeed => Float(1.0),
             Crossfade => Int(0),
             DjVoice => Bool(true),
@@ -651,6 +661,9 @@ impl SettingKey {
                     "discrete" => "discrete",
                     _ => "auto",
                 }.into())
+            }
+            (SettingKey::PlaybackBackend, SettingValue::Str(s)) => {
+                SettingValue::Str(if s.trim().eq_ignore_ascii_case("soloist") { "soloist" } else { "librespot" }.into())
             }
             (SettingKey::UpdateChannel, SettingValue::Str(channel)) => {
                 SettingValue::Str(if channel.trim().eq_ignore_ascii_case("beta") { "beta" } else { "stable" }.into())
@@ -1288,7 +1301,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 96);
+        assert_eq!(SettingKey::ALL.len(), 98);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());

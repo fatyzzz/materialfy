@@ -22,6 +22,7 @@ use md3_model::{DeviceItem, PlayContext, QueueRow, TrackItem};
 use tokio::sync::{broadcast, watch};
 
 pub use engine::sink::output_devices;
+pub use engine::soloist::{SoloistConfig, SoloistEngine, SoloistState};
 pub use engine::{EngineConfig, LoadSpec, LocalState, RepeatMode, Rootlist, RootlistEntry};
 pub use handle::PlayerHandle;
 pub use local_files::{FileConfig, FilePlayer, FileSnapshot};
@@ -182,8 +183,12 @@ pub struct PlayerSnapshot {
     pub target: Target,
     /// активное устройство (None — ничего не играет нигде)
     pub device: Option<DeviceItem>,
-    /// играет этот ПК (librespot)
+    /// играет этот ПК (librespot или Spotify Soloist)
     pub is_local: bool,
+    /// local playback is served by Spotify Soloist instead of librespot
+    pub is_soloist: bool,
+    /// Spotify repeatedly refused audio decryption keys for this account (librespot#1649)
+    pub audio_key_refused: bool,
     pub local: LocalPlayback,
     /// разрешено ли управлять (!device.is_restricted)
     pub can_control: bool,

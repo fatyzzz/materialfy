@@ -102,11 +102,55 @@ fn apply_report_plays(settings: &SettingsStore) {
 /// нормализация, autoplay, gapless, устройство вывода, кэш (AudioCache/AudioCacheMb → dirs::audio_cache_dir),
 /// громкость, прокси. tap — новый AudioTap (PlayerHandle подменяет своим), eq — по умолчанию (EQ-UI нет).
 pub fn engine_config(settings: &SettingsStore, proxy: ProxyConfig) -> EngineConfig {
+    engine_config_with_soloist(settings, proxy, None)
+}
+
+/// Like `engine_config`, attaching Spotify Soloist configuration when `PlaybackBackend == "soloist"`
+/// and the Soloist binary + personal API key are available.
+pub fn engine_config_with_soloist(
+    settings: &SettingsStore,
+    proxy: ProxyConfig,
+    soloist_api_key: Option<String>,
+) -> EngineConfig {
     let volume = settings.get_f64(SettingKey::Volume).clamp(0.0, 1.0);
     let name = settings.get_str(SettingKey::DeviceName);
     let device_name = if name.trim().is_empty() { crate::devices::DevicesService::default_device_name() } else { name };
+    let cache_enabled = settings.get_bool(SettingKey::AudioCache);
     let cache_mb = settings.get_int(SettingKey::AudioCacheMb).max(0) as u64;
     let device = settings.get_str(SettingKey::AudioDevice);
+    let audio_device = (!device.is_empty()).then_some(device);
+    let initial_volume = sf_player::volume_to_u16(volume);
+    let normalisation = settings.get_bool(SettingKey::Normalisation);
+
+    let want_soloist = settings.get_str(SettingKey::PlaybackBackend) == "soloist"
+        && sf_player::engine::soloist::supported_on_platform();
+    let soloist = if want_soloist {
+        let custom_path = settings.get_str(SettingKey::SoloistPath);
+        let api_key = soloist_api_key.filter(|k| !k.trim().is_empty());
+        let data_dir = mf_platform::dirs::soloist_data_dir();
+        let has_key = api_key.is_some() || sf_player::engine::soloist::has_stored_api_key(&data_dir);
+        match (
+            sf_player::engine::soloist::resolve_binary(&custom_path, &mf_platform::dirs::soloist_bin_dir()),
+            has_key,
+        ) {
+            (Some(binary), true) => Some(sf_player::SoloistConfig {
+                binary,
+                data_dir,
+                cache_dir: mf_platform::dirs::soloist_cache_dir(),
+                // Soloist treats `--cache-size 0` as unlimited and 100 MB as the minimum.
+                cache_size_mb: if cache_enabled { cache_mb } else { 100 },
+                device_name: device_name.clone(),
+                audio_device: audio_device.clone(),
+                normalisation,
+                initial_volume,
+                api_key,
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     EngineConfig {
         device_name,
         bitrate_kbps: match settings.get_int(SettingKey::Bitrate) {
@@ -114,19 +158,21 @@ pub fn engine_config(settings: &SettingsStore, proxy: ProxyConfig) -> EngineConf
             160 => 160,
             _ => 320,
         },
-        normalisation: settings.get_bool(SettingKey::Normalisation),
+        normalisation,
         autoplay: settings.get_bool(SettingKey::Autoplay),
         gapless: settings.get_bool(SettingKey::Gapless),
         backend: None,
-        audio_device: (!device.is_empty()).then_some(device),
-        initial_volume: sf_player::volume_to_u16(volume),
+        audio_device,
+        initial_volume,
         volume_dir: mf_platform::dirs::volume_dir(),
-        audio_cache_dir: settings.get_bool(SettingKey::AudioCache).then(mf_platform::dirs::audio_cache_dir),
+        audio_cache_dir: cache_enabled.then(mf_platform::dirs::audio_cache_dir),
         audio_cache_limit: Some(cache_mb * 1024 * 1024),
         buffer_ms: sf_player::engine::sink::DEFAULT_BUFFER_MS,
         tap: sf_player::engine::vis::AudioTap::new(),
         eq: sf_player::engine::eq::shared(),
         proxy,
+        observer_only: want_soloist,
+        soloist,
     }
 }
 

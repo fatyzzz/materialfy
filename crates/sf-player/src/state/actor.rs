@@ -28,7 +28,16 @@ const POSITION_STEP_MS: i64 = 200;
 
 pub(crate) enum LocalMsg {
     Connecting,
-    Ready { engine: Arc<dyn LocalEngine>, device_id: String, name: String, bitrate: u16, autoplay: bool },
+    Ready {
+        engine: Arc<dyn LocalEngine>,
+        device_id: String,
+        name: String,
+        bitrate: u16,
+        autoplay: bool,
+        queue_editable: bool,
+        is_soloist: bool,
+    },
+    DeviceId(String),
     Failed(String),
     Unavailable,
 }
@@ -248,22 +257,35 @@ impl Actor {
     fn local(&mut self, local: LocalMsg) {
         match local {
             LocalMsg::Connecting => self.core.handle_playback(LocalPlayback::Connecting),
-            LocalMsg::Ready { engine, device_id, name, bitrate, autoplay } => {
+            LocalMsg::Ready { engine, device_id, name, bitrate, autoplay, queue_editable, is_soloist } => {
                 // движок мог подключиться уже после запроса уровней — синхронизируем гейт tap'а
                 engine.set_levels_wanted(self.core.levels_wanted);
                 self.engine = Some(engine);
                 self.core.local_device_name = name;
                 self.core.bitrate = bitrate;
                 self.core.autoplay = autoplay;
+                self.core.local_queue_editable = queue_editable;
+                self.core.local_is_soloist = is_soloist;
+                if is_soloist {
+                    self.core.audio_key_refused = false;
+                }
                 self.core.handle_playback(LocalPlayback::Ready { device_id });
                 self.core.poll_remote_soon();
             }
+            LocalMsg::DeviceId(device_id) => {
+                if !device_id.is_empty() && self.core.local_ready {
+                    self.core.local_device_id = Some(device_id.clone());
+                    self.core.local_playback = LocalPlayback::Ready { device_id };
+                }
+            }
             LocalMsg::Failed(text) => {
                 self.engine = None;
+                self.core.local_is_soloist = false;
                 self.core.handle_playback(LocalPlayback::Failed(text));
             }
             LocalMsg::Unavailable => {
                 self.engine = None;
+                self.core.local_is_soloist = false;
                 self.core.handle_playback(LocalPlayback::Unavailable);
             }
         }
@@ -432,7 +454,11 @@ impl Actor {
         let volume = now.as_ref().map_or(core.volume, |now| if now.resuming { core.volume } else { now.volume });
         PlayerSnapshot {
             track: now.as_ref().map(|now| now.track.clone()),
-            codec: if is_local && now.is_some() { codec_label(core.bitrate) } else { String::new() },
+            codec: if is_local && now.is_some() {
+                core.local.codec.clone().unwrap_or_else(|| codec_label(core.bitrate))
+            } else {
+                String::new()
+            },
             cover_file: self.cover_file.clone(),
             playing: now.as_ref().is_some_and(|now| now.playing),
             buffering: now.as_ref().is_some_and(|now| now.loading),
@@ -454,6 +480,8 @@ impl Actor {
             device: live.and_then(|now| now.device.clone()),
             target,
             is_local,
+            is_soloist: core.local_is_soloist,
+            audio_key_refused: core.audio_key_refused,
             local: core.local_playback.clone(),
             can_control: live.is_none_or(|now| now.can_control),
             can_set_volume: live.is_none_or(|now| now.can_set_volume),
@@ -529,6 +557,8 @@ impl Actor {
         if old.target != next.target
             || old.device != next.device
             || old.is_local != next.is_local
+            || old.is_soloist != next.is_soloist
+            || old.audio_key_refused != next.audio_key_refused
             || old.can_control != next.can_control
             || old.can_set_volume != next.can_set_volume
             || old.transferring != next.transferring

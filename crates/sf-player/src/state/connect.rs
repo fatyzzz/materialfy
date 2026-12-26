@@ -57,6 +57,8 @@ pub(crate) struct Link {
     pub local: watch::Receiver<Option<Arc<PlayerState>>>,
     /// пуши кластера, на которые движок подписался до запуска дилера (забирает первый)
     pub pushes: Arc<Mutex<Option<ClusterPushes>>>,
+    /// live queue reported by Spotify Soloist over its local WebSocket when Soloist is active
+    pub soloist_queue: Option<watch::Receiver<Option<FetchedQueue>>>,
 }
 
 /// Текущая сессия движка; None — движок не запущен.
@@ -138,6 +140,64 @@ impl ConnectBackend {
     pub async fn set_volume(&self, device: &str, percent: u8) -> Option<Result<(), String>> {
         let link = (self.link)()?;
         Some(send_volume(&link, device, percent).await)
+    }
+
+    /// Resolve a Spotify Soloist device's exact Connect device id from the cluster
+    /// (matching candidate ids derived from `.device_id`, or its configured `device_name`).
+    pub async fn resolve_device_id(&self, raw_id: &str, device_name: &str) -> Option<String> {
+        let link = (self.link)()?;
+        let (cluster, _) = self.cluster(&link).await.ok()?;
+        let candidates = crate::engine::soloist::candidate_connect_ids(raw_id);
+        for candidate in &candidates {
+            if let Some((id, _)) = cluster.device.iter().find(|(id, _)| id.eq_ignore_ascii_case(candidate)) {
+                return Some(id.clone());
+            }
+        }
+        cluster
+            .device
+            .iter()
+            .find(|(_, info)| !info.capabilities.hidden && info.name == device_name)
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Send a Connect `play` command to a specific device id (via session spclient, else Web API).
+    pub async fn play_on_device(&self, device_id: &str, request: &PlayRequest, shuffle: bool) -> Result<(), String> {
+        if let Some(link) = (self.link)()
+            && self.play(&link, Some(device_id), request, shuffle).await.is_ok()
+        {
+            return Ok(());
+        }
+        match self
+            .web
+            .call(ApiCall::Play {
+                device: Some(device_id.to_owned()),
+                request: request.clone(),
+                shuffle,
+            })
+            .await
+        {
+            ApiReply::Remote { result: Ok(()), .. } => Ok(()),
+            ApiReply::Remote { result: Err(err), .. } => Err(err.to_string()),
+            _ => Err("unexpected reply".into()),
+        }
+    }
+
+    /// Transfer active playback to a specific Connect device id (via session spclient, else Web API).
+    pub async fn transfer_to_device(&self, device_id: &str, play: bool) -> Result<(), String> {
+        if let Some(link) = (self.link)()
+            && self.transfer(&link, device_id, play).await.is_ok()
+        {
+            return Ok(());
+        }
+        match self
+            .web
+            .call(ApiCall::Transfer { device: device_id.to_owned(), play })
+            .await
+        {
+            ApiReply::Transferred { result: Ok(()), .. } => Ok(()),
+            ApiReply::Transferred { result: Err(err), .. } => Err(err.to_string()),
+            _ => Err("unexpected reply".into()),
+        }
     }
 
     async fn run(self: Arc<Self>, link: Link, call: ApiCall) -> ApiReply {
@@ -382,8 +442,14 @@ impl ConnectBackend {
         }
     }
 
-    /// Играет этот ПК — очередь из Spirc (без сети); иначе — из кластера.
+    /// Играет этот ПК — очередь из Spirc/Soloist (без сети); иначе — из кластера.
     async fn queue(&self, link: &Link) -> Result<FetchedQueue, String> {
+        if let Some(soloist) = &link.soloist_queue
+            && let Some(queue) = soloist.borrow().clone()
+            && (queue.current.is_some() || !queue.next.is_empty())
+        {
+            return Ok(queue);
+        }
         let local = link.local.borrow().clone().filter(|state| !state.track.uri.is_empty());
         if let Some(state) = local {
             return Ok(self.fetched(link, &state).await);
@@ -572,12 +638,14 @@ pub(crate) fn wrap(
     let link: LinkSource = {
         let host = Arc::downgrade(host);
         Arc::new(move || {
-            let engine = host.upgrade()?.engine()?;
+            let host = host.upgrade()?;
+            let engine = host.engine()?;
             Some(Link {
                 session: engine.engine.session().clone(),
                 device_id: engine.engine.device_id().to_owned(),
                 local: engine.engine.playback_state(),
                 pushes: engine.engine.cluster_pushes(),
+                soloist_queue: host.soloist_queue(),
             })
         })
     };

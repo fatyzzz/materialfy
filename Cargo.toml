@@ -35,7 +35,8 @@ mf-platform = { path = "crates/mf-platform" }
 mf-i18n = { path = "crates/mf-i18n" }
 
 # асинхронность и сеть
-tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util", "process"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
 futures = "0.3.34"
 reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls-native-roots", "json", "gzip", "http2", "blocking", "socks", "system-proxy"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-proxy", "client-proxy-system"] }

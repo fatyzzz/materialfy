@@ -116,13 +116,15 @@ impl HistoryService {
                     Ok(PlayerEvent::TrackEnded(ended)) => {
                         let Some(service) = me.upgrade() else { return };
                         if ended.local {
-                            if play_report::enabled() {
+                            // Spotify Soloist natively reports plays to Spotify; skip manual gabo reporting to avoid duplicates.
+                            let report = play_report::enabled() && !service.player.is_soloist();
+                            if report {
                                 service.report_play(&ended, previous_natural);
                             }
                             previous_natural = ended.natural;
                             service.note_played(ended.track, ended.context, ended.played);
                             // отправленное в Spotify появляется в его истории через несколько секунд
-                            if !play_report::enabled() {
+                            if !report {
                                 continue;
                             }
                             let me = me.clone();

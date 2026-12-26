@@ -29,7 +29,8 @@ ColumnLayout {
                  isActive: false, isThisComputer: true, isRestricted: false, supportsVolume: true, volume: -1, source: "api" }
     }
     readonly property bool hereActive: hasActive && active.isThisComputer === true
-    readonly property bool needsSetup: !free && Auth.playbackState !== "ready" && Player.localState !== "ready"
+    readonly property bool soloistMode: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
+    readonly property bool needsSetup: !free && Player.localState !== "ready" && (Auth.playbackState !== "ready" || soloistMode)
     readonly property bool showHere: signedIn && !hereActive
     readonly property int others: {
         const m = Devices.devices
@@ -167,6 +168,40 @@ ColumnLayout {
                 Catalog.openRequested("playback", {})
             } else {
                 Devices.transferHere()
+            }
+        }
+    }
+
+    // Pairing reminder when Spotify Soloist is running and waiting for its one-time Connect login
+    Rectangle {
+        visible: content.signedIn && content.soloistMode && Settings.soloistState === "pairing"
+        Layout.fillWidth: true
+        Layout.leftMargin: 12
+        Layout.rightMargin: 12
+        Layout.topMargin: 4
+        Layout.bottomMargin: 6
+        implicitHeight: pairHintRow.implicitHeight + 20
+        radius: Theme.shape.medium
+        color: Theme.secondaryContainer
+
+        RowLayout {
+            id: pairHintRow
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 8
+            Icon {
+                Layout.alignment: Qt.AlignTop
+                name: "devices"
+                size: 18
+                color: Theme.fgSecondaryContainer
+            }
+            Label {
+                Layout.fillWidth: true
+                text: I18n.t("Open the official Spotify app on this computer (or on your phone if your firewall allows local connections) and pick “{0}” in Devices once to sign in Spotify Soloist.", Settings.soloistDeviceName || "Materialfy")
+                type: "bodySmall"
+                color: Theme.fgSecondaryContainer
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
             }
         }
     }

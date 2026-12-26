@@ -1580,9 +1580,18 @@ Page {
             onAction: Settings.applyEngineSettings()
         }
 
+        SoloistPanel {
+            compact: page.compact
+        }
+
         SettingRow {
+            readonly property bool soloistOn: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
             title: I18n.t("Audio quality")
-            description: (page.bitrates.find(b => b.value === Settings.bitrate) ?? page.bitrates[1]).hint
+            enabled: !soloistOn
+            opacity: enabled ? 1 : 0.5
+            description: soloistOn
+                ? I18n.t("Managed by Spotify Soloist (up to 24-bit/44.1 kHz lossless)")
+                : (page.bitrates.find(b => b.value === Settings.bitrate) ?? page.bitrates[1]).hint
             ButtonGroup {
                 model: page.bitrates.map(b => I18n.t("{0} kbps", b.text))
                 autoSelect: false
@@ -1597,8 +1606,13 @@ Page {
             Switch { checked: Settings.normalisation; onToggled: c => Settings.normalisation = c }
         }
         SettingRow {
+            readonly property bool soloistOn: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
             title: I18n.t("Gapless playback")
-            description: I18n.t("The next track starts without silence — for live albums and mixes")
+            enabled: !soloistOn
+            opacity: enabled ? 1 : 0.5
+            description: soloistOn
+                ? I18n.t("Handled natively by Spotify Soloist")
+                : I18n.t("The next track starts without silence — for live albums and mixes")
             Switch { checked: Settings.gapless; onToggled: c => Settings.gapless = c }
         }
         SettingRow {
@@ -1607,10 +1621,12 @@ Page {
             Switch { checked: Settings.autoplay; onToggled: c => Settings.autoplay = c }
         }
         SettingRow {
+            readonly property bool soloistOn: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
             title: I18n.t("Crossfade")
-            enabled: Settings.gapless
+            enabled: Settings.gapless && !soloistOn
             opacity: enabled ? 1 : 0.5
-            description: !Settings.gapless ? I18n.t("Works together with “Gapless playback”")
+            description: soloistOn ? I18n.t("Applies to the built-in playback engine")
+                : !Settings.gapless ? I18n.t("Works together with “Gapless playback”")
                 : Settings.crossfade > 0 ? I18n.t("The end of a track fades out as the next one fades in")
                 : I18n.t("Off: tracks play back to back")
             Slider {
@@ -1625,8 +1641,13 @@ Page {
             }
         }
         SettingRow {
+            readonly property bool soloistOn: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
             title: I18n.t("Playback speed")
-            description: I18n.t("Pitch stays the same. Applies on this computer")
+            enabled: !soloistOn
+            opacity: enabled ? 1 : 0.5
+            description: soloistOn
+                ? I18n.t("Applies to the built-in playback engine")
+                : I18n.t("Pitch stays the same. Applies on this computer")
             Slider {
                 wheelEnabled: false     // колесо прокручивает страницу, а не меняет настройку
                 width: 220
@@ -1701,8 +1722,13 @@ Page {
         }
 
         SettingRow {
+            readonly property bool soloistOn: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
             title: I18n.t("Report plays to Spotify")
-            description: I18n.t("Songs played on this computer count in Recently played, your stats and Wrapped, like in the official app. Sends Spotify one event per song. Unofficial: Spotify may ignore it")
+            enabled: !soloistOn
+            opacity: enabled ? 1 : 0.5
+            description: soloistOn
+                ? I18n.t("Spotify Soloist reports plays to Spotify natively")
+                : I18n.t("Songs played on this computer count in Recently played, your stats and Wrapped, like in the official app. Sends Spotify one event per song. Unofficial: Spotify may ignore it")
             Switch { checked: Settings.reportPlays; onToggled: c => Settings.reportPlays = c }
         }
         SettingRow {
