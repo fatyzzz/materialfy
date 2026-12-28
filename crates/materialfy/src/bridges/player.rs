@@ -210,6 +210,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "moveManual"]
         fn move_manual(self: &Player, from: i32, to: i32);
+        /// Убрать строку «Далее в очереди» (индекс в секции manual).
+        #[qinvokable]
+        #[cxx_name = "removeManual"]
+        fn remove_manual(self: &Player, index: i32);
         #[qinvokable]
         #[cxx_name = "clearManualQueue"]
         fn clear_manual_queue(self: &Player);
@@ -740,6 +744,12 @@ impl qobject::Player {
     fn move_manual(&self, from: i32, to: i32) {
         if let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) {
             ctx().services.player.move_manual(from, to);
+        }
+    }
+
+    fn remove_manual(&self, index: i32) {
+        if let Ok(index) = usize::try_from(index) {
+            ctx().services.player.remove_manual(index);
         }
     }
 

@@ -218,6 +218,11 @@ impl PlayerHandle {
         self.send(Command::MoveManual { from, to });
     }
 
+    /// Убрать строку «Далее в очереди» (только локально): `index` — индекс внутри секции.
+    pub fn remove_manual(&self, index: usize) {
+        self.send(Command::RemoveManual(index));
+    }
+
     /// «Очистить» — только ручные строки (п. 7).
     pub fn clear_manual_queue(&self) {
         self.send(Command::ClearManualQueue);
