@@ -63,6 +63,8 @@ public:
                                bool clockRunning);
   // Сердце в карточке плеера системы (своя кнопка медиасессии): текущий трек в любимых
   Q_INVOKABLE void setMediaLiked(bool liked);
+  // Громкость другого устройства Connect, 0–100: кнопки громкости телефона меняют её; -1 — играет этот телефон
+  Q_INVOKABLE void setRemoteVolume(int percent, bool adjustable);
   // Вход ждёт ответа браузера: процесс не должен замёрзнуть в фоне (Android: SignInService)
   Q_INVOKABLE void setBrowserWait(bool waiting);
   // Иконки статус-бара и навигации: lightBars=true — тёмные значки на светлом фоне
@@ -85,7 +87,7 @@ signals:
   void islandEnabledChanged();
   void mediaOptionsChanged();
   // Команды из уведомления, гарнитуры и экрана блокировки: "play", "pause", "toggle", "next", "previous",
-  // "seek" (arg — мс), "stop"
+  // "seek" (arg — мс), "volume" (arg — проценты, другое устройство), "stop"
   void mediaCommand(const QString& command, qint64 arg);
 
 private:

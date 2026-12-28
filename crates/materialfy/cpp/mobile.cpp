@@ -438,6 +438,20 @@ MobileShell::setMediaLiked(bool liked)
 }
 
 void
+MobileShell::setRemoteVolume(int percent, bool adjustable)
+{
+#if defined(Q_OS_ANDROID)
+  QJniObject::callStaticMethod<void>(
+    BRIDGE, "setRemoteVolume", "(IZ)V", static_cast<jint>(percent), static_cast<jboolean>(adjustable));
+  QJniEnvironment env;
+  env.checkAndClearExceptions();
+#else
+  Q_UNUSED(percent);
+  Q_UNUSED(adjustable);
+#endif
+}
+
+void
 MobileShell::haptic()
 {
 #if defined(Q_OS_ANDROID)

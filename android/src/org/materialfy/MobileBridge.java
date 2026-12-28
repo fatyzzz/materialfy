@@ -101,6 +101,12 @@ public final class MobileBridge
         PlaybackService.setLiked(liked);
     }
 
+    // Громкость другого устройства Connect в процентах; -1 — играет этот телефон
+    public static void setRemoteVolume(int percent, boolean adjustable)
+    {
+        PlaybackService.setRemoteVolume(percent, adjustable);
+    }
+
     // lightBars=true — тёмные значки статус-бара и навигации (светлая тема интерфейса)
     public static void setSystemBars(Context context, boolean lightBars)
     {

@@ -82,6 +82,10 @@ Window {
                                 Player.playing, Player.hasTrack, Player.hasTrack, Player.hasTrack, Player.isLocal === true,
                                 Player.playing && !Player.narrating && !Player.buffering)
     }
+    // Играет другое устройство: кнопки громкости телефона меняют его громкость
+    function _syncRemoteVolume() {
+        MobileShell.setRemoteVolume(Player.remote === true ? Math.round(Player.volume * 100) : -1, Player.canSetVolume !== false)
+    }
     // Сигналы плеера приходят пачкой (трек, состояние, позиция) — одно обновление на пачку. Qt.callLater, а не
     // Timer: таймеры QML идут от отрисовки и в фоне (окно не показано) не срабатывают — уведомление застывало
     function _queueMediaSync() { Qt.callLater(win.syncMedia) }
@@ -93,7 +97,11 @@ Window {
         }
         function onStateChanged() { win._queueMediaSync() }
         function onCoverFileChanged() { win._queueMediaSync() }
-        function onDeviceChanged() { win._queueMediaSync() }
+        function onDeviceChanged() {
+            win._queueMediaSync()
+            win._syncRemoteVolume()
+        }
+        function onVolumeChanged() { win._syncRemoteVolume() }
         // позицию система продолжает сама; обновляем после перемотки (скачок больше 2 с от ожидаемой)
         // и когда длительность пришла позже трека (без неё у карточки плеера нет полоски)
         property real _at: 0
@@ -119,6 +127,7 @@ Window {
             case "next": Player.next(); break
             case "previous": Player.previous(); break
             case "seek": Player.seekMs(arg); break
+            case "volume": Player.volume = arg / 100; break
             case "stop": Player.pause(); break
             case "back": win.goBack(); break     // «Назад» системы (MaterialfyActivity)
             case "like": if (Player.uri !== "") Library.toggleSaved(Player.uri); break   // сердце карточки плеера
