@@ -19,5 +19,6 @@
   "phone:Open Spotify on a phone or speaker and it will show up here. Or start playing music on this computer.": "Откройте Spotify на компьютере или колонке, и они появятся здесь. Или включите музыку на этом телефоне.",
   "phone:The playing track’s cover, blurred behind the whole window as a soft colored glow": "Размытая обложка играющего трека за всем экраном — слабым цветным свечением",
   "App log": "Журнал приложения",
-  "For a bug report: what the app did at sign-in, playback and lyrics. No passwords or keys.": "Для сообщения об ошибке: что приложение делало при входе, воспроизведении и загрузке текстов. Без паролей и ключей."
+  "For a bug report: what the app did at sign-in, playback and lyrics. No passwords or keys.": "Для сообщения об ошибке: что приложение делало при входе, воспроизведении и загрузке текстов. Без паролей и ключей.",
+  "phone:Play a playlist or album. To play a track next, choose “Add to queue” in its menu or drag it here": "Включите плейлист или альбом. Чтобы трек сыграл следующим, смахните его вправо в любом списке"
 }
