@@ -101,7 +101,7 @@ pub enum SettingKey {
     WindowMaximized,
     /// "grid" | "list"
     LibraryView,
-    /// "recent" | "added" | "alpha" | "author" | "spotify"
+    /// "auto" (порядок «Недавние» самого Spotify) | "recent" | "plays" | "added" | "alpha" | "author" | "spotify"
     LibrarySort,
     /// скрытые полки главной через запятую (quick,recent,madeForYou,podcasts,topArtists,topTracks)
     HomeHidden,
@@ -474,7 +474,7 @@ impl SettingKey {
             WindowY => Int(WINDOW_POS_UNSET),
             WindowMaximized => Bool(false),
             LibraryView => Str("grid".into()),
-            LibrarySort => Str("recent".into()),
+            LibrarySort => Str("auto".into()),
             HomeHidden => Str(String::new()),
             HomeRadioHidden => Bool(false),
             SidebarLibrary => Bool(false),

@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Md3
 import Materialfy.Core
 import ".."
+import "../SortModes.js" as SortModes
 
 // Настройки: аккаунт и разрешения, воспроизведение, Spotify Connect, сеть, хранилище, внешний вид.
 // Каждая строка пишет в Settings сразу; прокси — черновиком формы и кнопкой «Применить».
@@ -1084,6 +1085,19 @@ Page {
             Switch { checked: Settings.homeRadioHidden !== true; onToggled: c => Settings.homeRadioHidden = !c }
         }
 
+        SettingRow {
+            title: I18n.t("Library order")
+            description: Settings.librarySort === "auto"
+                         ? I18n.t("The order Spotify shows on your phone, with what you play on any device")
+                         : Settings.librarySort === "plays" ? I18n.t("What you listen to most comes first, by the recent plays this app knows")
+                         : I18n.t("Applies to playlists, albums, artists and podcasts")
+            MenuField {
+                implicitWidth: page.compact && !Theme.mobile ? 220 : 280
+                leadingIcon: "sort"
+                model: SortModes.library(I18n)
+                currentValue: Settings.librarySort
+                onActivated: v => Settings.librarySort = v
+            }
         SettingRow {
             visible: !Theme.mobile
             title: I18n.t("Sidebar list")

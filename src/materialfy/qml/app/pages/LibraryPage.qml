@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Md3
 import Materialfy.Core
 import ".."
+import "../SortModes.js" as SortModes
 
 // Библиотека: разделы чипами (Плейлисты · Альбомы · Исполнители · Подкасты), у плейлистов — владелец
 // (Все · Мои · Подписки · Совместные); сетка или список (Settings.libraryView), сортировка
@@ -37,13 +38,7 @@ Item {
         color: active ? Theme.primary : Theme.fgSurfaceVariant
     }
 
-    readonly property var sorts: [
-        { id: "recent", text: I18n.t("Recents") },
-        { id: "added", text: I18n.t("Recently added") },
-        { id: "alpha", text: I18n.t("Alphabetical") },
-        { id: "author", text: I18n.t("Creator") },
-        { id: "spotify", text: I18n.t("Spotify order") }
-    ]
+    readonly property var sorts: SortModes.library(I18n)
     readonly property string sortText: (sorts.find(s => s.id === Settings.librarySort) ?? sorts[0]).text
 
     // ---- Элементы: модель → массив (фильтр по тексту, без «Любимых» — у них своя плитка) ----
