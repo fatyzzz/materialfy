@@ -63,6 +63,8 @@ public:
                                bool clockRunning);
   // Сердце в карточке плеера системы (своя кнопка медиасессии): текущий трек в любимых
   Q_INVOKABLE void setMediaLiked(bool liked);
+  // Процесс запущен, чтобы продолжить музыку: позиция, мс (0 — плеер знает сам); -1 — нет. Отвечает один раз
+  Q_INVOKABLE qint64 takeResume();
   // Громкость другого устройства Connect, 0–100: кнопки громкости телефона меняют её; -1 — играет этот телефон
   Q_INVOKABLE void setRemoteVolume(int percent, bool adjustable);
   // Вход ждёт ответа браузера: процесс не должен замёрзнуть в фоне (Android: SignInService)
@@ -114,6 +116,8 @@ bool is_android();
 QString android_prepare_assets(const QString& version);
 // Android: JavaVM* и глобальная ссылка на Context — для ndk-context (cpal/AAudio). 0 — не Android.
 std::size_t android_java_vm();
+// Android, запуск без активности (EngineService): до QApplication отпустить главный поток
+void android_release_service_start();
 std::size_t android_context();
 // Android: передать APK системному установщику. "" — окно установки показано, "permission" — нужно
 // разрешение «Установка неизвестных приложений» (его настройки уже открыты), иначе — текст ошибки

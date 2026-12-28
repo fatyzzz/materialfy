@@ -86,6 +86,26 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Движок без экрана: «играть» из карточки плеера, когда процесса уже нет (см. EngineService) -->
+        <service
+            android:name="org.materialfy.EngineService"
+            android:exported="false">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="--headless" />
+        </service>
+
+        <receiver
+            android:name="org.materialfy.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- Медиабраузер: так система (и оболочки) узнаёт музыкальное приложение и находит его медиасессию -->
         <service
             android:name="org.materialfy.MediaBrowser"

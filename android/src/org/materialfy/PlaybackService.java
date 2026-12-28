@@ -82,6 +82,16 @@ public class PlaybackService extends Service
     private static State latest = new State();
     private static PlaybackService running;
     private static boolean starting;
+    // движок поднимается, чтобы продолжить последний трек: пока он не заиграл, сервис остаётся на переднем плане
+    // (из фона вернуть его туда Android уже не даст)
+    private static boolean resuming;
+    private static final long RESUME_START_MS = 45 * 1000;
+    private static final Runnable RESUME_TIMEOUT = () -> {
+        resuming = false;
+        latest.playing = false;
+        if (running != null)
+            running.apply();
+    };
     // ссылка на Canvas текущего трека (MobileMain спрашивает её, только когда фон уведомления по Canvas)
     private static String latestCanvas = "";
     private static int remotePercent = -1;
@@ -228,9 +238,65 @@ public class PlaybackService extends Service
         });
     }
 
+    // Играет этот телефон (или ждёт конца звонка): процесс должен пережить закрытие активности. Пока трек
+    // загружается, плеер ещё не считает устройство своим (local=false), поэтому спрашиваем, не играет ли другое
+    static boolean playsHere()
+    {
+        return running != null && remotePercent < 0 && (latest.playing || running.resumeOnFocusGain);
+    }
+
+    static long position() { return latest.positionNow(); }
+
+    // Пауза, пока движок ещё поднимается
+    static void cancelResume()
+    {
+        MAIN.post(() -> {
+            if (!resuming)
+                return;
+            MAIN.removeCallbacks(RESUME_TIMEOUT);
+            if (running != null)
+                LastPlayed.takeResume(running);
+            RESUME_TIMEOUT.run();
+        });
+    }
+
+    // «Играть» из карточки плеера или с гарнитуры, а приложение не запущено: сервис с последним треком и движок без экрана
+    static void resumeWithoutScreen(Context context)
+    {
+        MAIN.post(() -> {
+            State last = context == null || MobileBridge.engineStarted || resuming ? null : LastPlayed.load(context);
+            if (last == null)
+                return;
+            last.playing = true;
+            latest = last;
+            resuming = true;
+            LastPlayed.askResume(context, 0);
+            MAIN.postDelayed(RESUME_TIMEOUT, RESUME_START_MS);
+            try {
+                context.startForegroundService(new Intent(context, PlaybackService.class));
+            } catch (RuntimeException e) {
+                android.util.Log.w("materialfy", "resume: " + e);
+                MAIN.removeCallbacks(RESUME_TIMEOUT);
+                resuming = false;
+                latest = new State();
+            }
+        });
+    }
+
     static void publish(Context context, State state)
     {
         MAIN.post(() -> {
+            if (resuming) {
+                // плеер ещё без трека или показывает его на паузе — карточка остаётся как есть
+                if (!state.playing)
+                    return;
+                resuming = false;
+                MAIN.removeCallbacks(RESUME_TIMEOUT);
+            }
+            if (state.hasTrack)
+                LastPlayed.save(context, state);
+            else if (latest.hasTrack)
+                LastPlayed.clear(context);
             state.liked = latest.liked;   // сердце приходит отдельно (setLiked)
             latest = state;
             if (running != null) {
@@ -287,6 +353,8 @@ public class PlaybackService extends Service
         goForeground(buildNotification());
         applyVolume();
         apply();
+        if (resuming && !MobileBridge.engineStarted)
+            startService(new Intent(this, EngineService.class));
     }
 
     @Override
@@ -303,8 +371,10 @@ public class PlaybackService extends Service
     @Override
     public void onTaskRemoved(Intent rootIntent)
     {
-        // Приложение смахнули из недавних: процесс Qt завершается вместе с активностью — уведомление не оставляем
-        shutdown();
+        // Приложение смахнули из недавних. Играет здесь — музыка продолжается (MaterialfyActivity.onDestroy оставляет
+        // процесс); иначе процесс Qt завершается вместе с активностью — уведомление не оставляем
+        if (!playsHere())
+            shutdown();
         super.onTaskRemoved(rootIntent);
     }
 
@@ -673,6 +743,7 @@ public class PlaybackService extends Service
                 return;
             final Bitmap full = scaled(bitmap, 640);
             final Bitmap small = scaled(full, 256);
+            LastPlayed.saveCover(this, small);
             MAIN.post(() -> {
                 if (!url.equals(coverUrl))
                     return;
