@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtCore as Persist
 import Md3
 import Materialfy.Core
 import ".."
@@ -95,6 +96,64 @@ Page {
                 text: modelData.text
                 selected: page.filter === index
                 onClicked: page.filter = index
+            }
+        }
+    }
+
+    // ---- Недавние запросы ----
+    Persist.Settings {
+        id: history
+        location: Persist.StandardPaths.writableLocation(Persist.StandardPaths.AppConfigLocation) + "/search-history.ini"
+        category: "Search"
+        property string queries: "[]"
+    }
+    readonly property var recentQueries: {
+        try {
+            return JSON.parse(history.queries)
+        } catch (e) {
+            return []   // файл испорчен: начинаем заново
+        }
+    }
+    property string _lastRemembered: ""
+    // Поиск идёт по ходу ввода («мад», «мадруг»): дописанный запрос заменяет свой обрывок
+    function _remember(query) {
+        const q = query.trim()
+        if (q === "" || q.indexOf("://") >= 0)
+            return
+        const same = q.toLowerCase()
+        const typed = _lastRemembered.toLowerCase()
+        const rest = recentQueries.filter(x => {
+            const old = x.toLowerCase()
+            return old !== same && !(old === typed && same.startsWith(typed))
+        })
+        _lastRemembered = q
+        history.queries = JSON.stringify([q].concat(rest).slice(0, 10))
+    }
+    Connections {
+        target: Catalog
+        function onSearchChanged() { if (Catalog.searchState === "ok") page._remember(Catalog.searchQuery) }
+    }
+    readonly property bool showRecent: signedIn && field.text === "" && recentQueries.length > 0
+    SectionHeader {
+        visible: page.showRecent
+        text: I18n.t("Recent searches")
+        actionText: I18n.t("Clear")
+        onAction: history.queries = "[]"
+    }
+    Flow {
+        visible: page.showRecent
+        Layout.fillWidth: true
+        spacing: 8
+        Repeater {
+            model: page.showRecent ? page.recentQueries : []
+            Chip {
+                required property string modelData
+                icon: "history"
+                text: modelData
+                onClicked: {
+                    page.showQuery(modelData)
+                    Catalog.search(modelData, page.type)
+                }
             }
         }
     }
