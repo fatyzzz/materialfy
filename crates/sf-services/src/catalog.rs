@@ -914,6 +914,13 @@ impl CatalogService {
         }
     }
 
+    /// Клип песни — отдельный трек Spotify (URI); None — его нет или сессия не ответила.
+    pub async fn video(&self, track_id: &str) -> Option<String> {
+        let session = route::account_session(&self.auth.api(), &self.player)?;
+        let uri = format!("spotify:track:{track_id}");
+        tokio::time::timeout(DETAILS_DEADLINE, sf_player::engine::session_reads::video_track(&session, &uri)).await.ok().flatten()
+    }
+
     /// Плеер, с которым создан каталог.
     pub fn player(&self) -> &PlayerHandle {
         &self.player

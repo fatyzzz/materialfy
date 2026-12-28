@@ -46,6 +46,8 @@ const LOCAL_EXPECT_HOLD: Duration = Duration::from_secs(45);
 const PRELOAD_AFTER_MS: u32 = 3_000;
 /// Опросы без устройства, после которых удалённое устройство считается пропавшим.
 const LOST_AFTER_POLLS: u8 = 2;
+/// Столько ждём, пока устройство предложит клип или вернёт песню.
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(20);
 /// Столько ждём, пока наше переключение shuffle дойдёт до устройства.
 const SHUFFLE_SETTLE: Duration = Duration::from_secs(5);
 /// Smart Shuffle: /context-resolve с этой линзой отдаёт плейлист вместе с рекомендациями Spotify
@@ -67,6 +69,8 @@ pub enum RemoteAction {
     Volume(u8),
     Shuffle(bool),
     Repeat(RepeatMode),
+    /// клип вместо песни и обратно: показывает само устройство
+    Video(bool),
 }
 
 impl RemoteAction {
@@ -80,6 +84,7 @@ impl RemoteAction {
             Self::Volume(_) => mf_i18n::t("Volume"),
             Self::Shuffle(_) => mf_i18n::t("Shuffling"),
             Self::Repeat(_) => mf_i18n::t("Repeat"),
+            Self::Video(_) => mf_i18n::t("Video"),
         }
     }
 }
@@ -172,6 +177,8 @@ pub struct RemoteState {
     pub progress_ms: Option<u32>,
     pub is_playing: bool,
     pub item: Option<TrackItem>,
+    /// Some(false) — у песни есть клип и устройство его умеет, Some(true) — клип уже идёт
+    pub video: Option<bool>,
 }
 
 impl RemoteState {
@@ -188,6 +195,8 @@ impl RemoteState {
             is_playing: state.is_playing,
             item: state.item.as_ref().map(map::playable),
             device: state.device,
+            // Web API о клипах не говорит, только кластер Connect
+            video: None,
         }
     }
 
@@ -394,6 +403,10 @@ pub struct Core {
     assumed_context: Option<AssumedContext>,
     pub(crate) shuffle_wanted: bool,
     pub(crate) shuffle_set_at: Option<Instant>,
+    /// Клип, начатый отсюда: ждём, пока устройство сможет его включить (true) или вернёт песню (false)
+    pub(crate) video_pending: Option<(bool, Instant)>,
+    /// Клип ушёл с этого ПК: «Аудио» возвращает воспроизведение сюда
+    pub(crate) video_from_here: bool,
     /// Smart Shuffle выбран (действует вместе с shuffle_wanted, только локально и у плейлистов)
     pub(crate) smart_wanted: bool,
     /// рекомендации Smart Shuffle в последней прочитанной очереди
@@ -495,6 +508,8 @@ impl Core {
             assumed_context: None,
             shuffle_wanted: false,
             shuffle_set_at: None,
+            video_pending: None,
+            video_from_here: false,
             smart_wanted: false,
             recommended: Vec::new(),
             queued_play: None,
@@ -1374,6 +1389,7 @@ impl Core {
             self.queue_recheck_at,
             self.volume_settle.map(|(_, at)| at + VOLUME_SETTLE),
             self.shuffle_set_at.map(|at| at + SHUFFLE_SETTLE).filter(|at| *at > Instant::now()),
+            self.video_pending.map(|(_, at)| at + VIDEO_TIMEOUT),
             self.transfer.as_ref().map(|transfer| transfer.at + TRANSFER_TIMEOUT),
             self.session_dirty.then_some(self.last_session_save + SESSION_SAVE_DELAY),
         ]
@@ -1400,6 +1416,7 @@ impl Core {
     pub fn tick(&mut self) {
         let now = Instant::now();
         self.adopt_shuffle();
+        self.settle_video();
         // движок вот-вот поднимется: состояние скоро придёт из кластера сессии, а не из Web API
         let engine_coming = !self.local_ready
             && (self.local_coming() || matches!(self.local_playback, LocalPlayback::Connecting));
@@ -2915,6 +2932,8 @@ impl Core {
 
     /// Перенести воспроизведение на этот ПК.
     pub fn transfer_here(&mut self, _play: bool) {
+        self.video_pending = None;
+        self.video_from_here = false;
         if self.device_lost {
             // забирать нечего: продолжить с последнего удалённого снимка
             self.resume_lost_here();
@@ -2952,6 +2971,8 @@ impl Core {
             self.transfer_here(play);
             return;
         }
+        self.video_pending = None;
+        self.video_from_here = false;
         let play = play || self.believed_playing();
         let name = self.known_devices.get(&device).cloned().unwrap_or_default();
         self.selected_device = Some(device.clone());
@@ -2959,6 +2980,55 @@ impl Core {
         self.lost = None;
         self.transfer = Some(Transfer { to: Some(device.clone()), name, at: Instant::now() });
         self.api(ApiCall::Transfer { device, play });
+    }
+
+    /// Показать клип на устройстве: Connect переносит туда очередь и место, а клип включается, как только
+    /// устройство его предложит (settle_video). Здесь его не показать: видео Spotify под DRM.
+    pub fn play_video_on(&mut self, device: String) {
+        if Some(device.as_str()) == self.local_device_id.as_deref() {
+            return;
+        }
+        let from_here = self.local.is_active();
+        self.transfer_to(device, true);
+        self.video_pending = Some((true, Instant::now()));
+        self.video_from_here = from_here;
+        self.poll_remote_soon();
+    }
+
+    /// Клип или песня на устройстве, которое играет сейчас.
+    pub fn set_video(&mut self, on: bool) {
+        let Target::Remote(device) = self.target() else { return };
+        if self.remote_video() != Some(!on) {
+            return;
+        }
+        self.video_pending = (!on && self.video_from_here).then(|| (false, Instant::now()));
+        self.remote(RemoteAction::Video(on), device);
+    }
+
+    pub fn remote_video(&self) -> Option<bool> {
+        match self.target() {
+            Target::Local => None,
+            Target::Remote(_) => self.remote_fresh().and_then(|remote| remote.state.video),
+        }
+    }
+
+    fn settle_video(&mut self) {
+        let Some((on, at)) = self.video_pending else { return };
+        let arrived = self.transfer.is_none();
+        match (on, self.remote_video().filter(|_| arrived)) {
+            (true, Some(false)) => {
+                self.video_pending = None;
+                self.set_video(true);
+            }
+            (true, Some(true)) => self.video_pending = None,
+            (false, Some(false)) => self.transfer_here(true),
+            _ if at.elapsed() < VIDEO_TIMEOUT => {}
+            (true, _) => {
+                self.video_pending = None;
+                self.notice(mf_i18n::t("This device didn't offer the video, so the song keeps playing"));
+            }
+            (false, _) => self.transfer_here(true),
+        }
     }
 
     pub fn set_app_active(&mut self, active: bool) {
@@ -2984,6 +3054,8 @@ impl Core {
         self.device_lost = false;
         self.lost = None;
         self.transfer = None;
+        self.video_pending = None;
+        self.video_from_here = false;
         self.intent_track = None;
         self.optimistic_playing = None;
         self.assumed_context = None;
@@ -3166,6 +3238,7 @@ impl Core {
                 self.transfer = None;
             }
         }
+        self.settle_video();
         if let Some(item) = self.remote.as_ref().and_then(|remote| remote.state.item.clone()) {
             self.remember(&item);
         }

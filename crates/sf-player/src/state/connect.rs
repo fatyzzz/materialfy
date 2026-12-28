@@ -877,6 +877,12 @@ fn context_uri(state: &PlayerState) -> Option<String> {
         .then(|| sf_api::link::canonical_context_uri(uri))
 }
 
+/// Устройство само говорит, что умеет: «switch-to-video» — играет песня, у неё есть клип; «switch-to-audio» — идёт клип.
+fn video(state: &PlayerState) -> Option<bool> {
+    let offers = |signal: &str| state.signals.iter().any(|offered| offered == signal);
+    if offers(TO_AUDIO) { Some(true) } else { offers(TO_VIDEO).then_some(false) }
+}
+
 /// Состояние в форме /me/player; None — ничего не активно (как 204).
 pub(crate) fn remote_state(cluster: &Cluster, server_now_ms: i64, tracks: &HashMap<String, TrackItem>) -> Option<RemoteState> {
     let active = cluster.active_device_id.as_str();
@@ -897,6 +903,7 @@ pub(crate) fn remote_state(cluster: &Cluster, server_now_ms: i64, tracks: &HashM
         progress_ms: Some(position_ms(state, server_now_ms)),
         is_playing: is_playing(state),
         item,
+        video: video(state),
     })
 }
 
@@ -907,6 +914,9 @@ fn command(endpoint: &str, fields: Value) -> Value {
     }
     json!({ "command": command })
 }
+
+const TO_VIDEO: &str = "switch-to-video";
+const TO_AUDIO: &str = "switch-to-audio";
 
 /// Тело команды плеера (громкость — отдельный путь, см. send_volume).
 pub(crate) fn action_body(action: &RemoteAction) -> Value {
@@ -925,6 +935,7 @@ pub(crate) fn action_body(action: &RemoteAction) -> Value {
                 "repeating_track": *mode == RepeatMode::Track,
             }),
         ),
+        RemoteAction::Video(on) => command("signal", json!({ "signal_id": if *on { TO_VIDEO } else { TO_AUDIO } })),
         RemoteAction::Volume(percent) => json!({ "volume": volume_from_percent(*percent) }),
     }
 }
@@ -1294,6 +1305,19 @@ mod tests {
         assert_eq!(command["options"]["player_options_override"]["shuffling_context"], true);
         let indexed = play_body(&PlayRequest::context("spotify:playlist:p").starting_at_index(3), false).unwrap();
         assert_eq!(indexed["command"]["options"], json!({ "skip_to": { "track_index": 3 }, "player_options_override": { "shuffling_context": false } }));
+    }
+
+    #[test]
+    fn the_video_switch_follows_what_the_device_offers() {
+        let mut cluster = cluster();
+        let offered = |cluster: &Cluster| remote_state(cluster, 0, &HashMap::new()).unwrap().video;
+        assert_eq!(offered(&cluster), None);
+        cluster.player_state.mut_or_insert_default().signals = vec!["jump".into(), "switch-to-video".into()];
+        assert_eq!(offered(&cluster), Some(false));
+        cluster.player_state.mut_or_insert_default().signals = vec!["switch-to-audio".into()];
+        assert_eq!(offered(&cluster), Some(true));
+        let body = action_body(&RemoteAction::Video(true));
+        assert_eq!((&body["command"]["endpoint"], &body["command"]["signal_id"]), (&json!("signal"), &json!("switch-to-video")));
     }
 
     #[test]

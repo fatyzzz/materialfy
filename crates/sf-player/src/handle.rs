@@ -287,6 +287,16 @@ impl PlayerHandle {
         self.send(Command::SetSmartShuffle(value));
     }
 
+    /// Клип или песня на устройстве Connect, которое играет сейчас.
+    pub fn set_video(&self, on: bool) {
+        self.send(Command::SetVideo(on));
+    }
+
+    /// Перенести на устройство и включить там клип.
+    pub fn play_video_on(&self, device: String) {
+        self.send(Command::PlayVideoOn(device));
+    }
+
     /// 0..1; при перетаскивании — VolumePreview, через ~150 мс тишины — Volume (удалённо — PUT volume).
     pub fn set_volume(&self, value: f64) {
         self.send(Command::SetVolume(value.clamp(0.0, 1.0)));

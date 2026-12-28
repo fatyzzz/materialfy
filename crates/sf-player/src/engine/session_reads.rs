@@ -28,6 +28,23 @@ use sf_api::models::{
     PlaylistItem, Show, Track, TrackCount, UserRef,
 };
 
+/// The music video of a song: Spotify keeps it as a track of its own.
+pub async fn video_track(session: &Session, track_uri: &str) -> Option<String> {
+    let uri = SpotifyUri::from_uri(track_uri).ok()?;
+    let data = session.spclient().get_metadata(ExtensionKind::VIDEO_ASSOCIATIONS, &uri).await.ok()?;
+    associated_track(&data)
+}
+
+/// Field 1 of the first association (itself field 1) is the video's URI.
+fn associated_track(data: &[u8]) -> Option<String> {
+    let first = |data: &[u8]| {
+        let mut input = protobuf::CodedInputStream::from_bytes(data);
+        (input.read_raw_tag_or_eof().ok()?? == (1 << 3 | 2)).then(|| input.read_bytes().ok())?
+    };
+    let uri = String::from_utf8(first(&first(data)?)?).ok()?;
+    uri.starts_with("spotify:track:").then_some(uri)
+}
+
 pub(crate) const IMAGE_HOST: &str = "https://i.scdn.co/image/";
 
 /// Why the session could not answer a read.
@@ -2027,5 +2044,18 @@ mod tests {
             .map(SpotifyUri::to_id)
             .collect();
         assert_eq!(ids, [id_of(&gid(30)), id_of(&gid(31)), id_of(&gid(32))]);
+    }
+
+    #[test]
+    fn a_video_association_names_its_track() {
+        let uri = b"spotify:track:1Ywk7HecwsfJWy2pxaaQZM";
+        let mut entry = vec![0x0a, uri.len() as u8];
+        entry.extend_from_slice(uri);
+        entry.extend_from_slice(&[0x12, 0x01, 0x00]);
+        let mut data = vec![0x0a, entry.len() as u8];
+        data.extend(entry);
+        assert_eq!(super::associated_track(&data).as_deref(), Some("spotify:track:1Ywk7HecwsfJWy2pxaaQZM"));
+        assert_eq!(super::associated_track(&[]), None);
+        assert_eq!(super::associated_track(&data[..9]), None);
     }
 }

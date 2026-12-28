@@ -85,6 +85,10 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "canvasReady"]
         fn canvas_ready(self: Pin<&mut Catalog>, track_id: QString, url: QString);
+        /// ответ на requestVideo: id трека и ссылка на его клип в Spotify ("" — клипа нет)
+        #[qsignal]
+        #[cxx_name = "videoReady"]
+        fn video_ready(self: Pin<&mut Catalog>, track_id: QString, url: QString);
 
         #[qinvokable]
         #[cxx_name = "openArtist"]
@@ -167,6 +171,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestCanvas"]
         fn request_canvas(self: Pin<&mut Catalog>, track_id: &QString);
+        /// Есть ли у песни клип → videoReady.
+        #[qinvokable]
+        #[cxx_name = "requestVideo"]
+        fn request_video(self: Pin<&mut Catalog>, track_id: &QString);
     }
 
     impl cxx_qt::Threading for Catalog {}
@@ -785,6 +793,20 @@ impl qobject::Catalog {
         ctx().rt.spawn(async move {
             let url = catalog.canvas(&track_id).await.unwrap_or_default();
             let _ = thread.queue(move |catalog| catalog.canvas_ready(QString::from(track_id.as_str()), QString::from(url.as_str())));
+        });
+    }
+
+    fn request_video(self: Pin<&mut Self>, track_id: &QString) {
+        let track_id = track_id.to_string();
+        if track_id.is_empty() || !signed_in() {
+            return;
+        }
+        let thread = self.qt_thread();
+        let catalog = ctx().services.catalog.clone();
+        ctx().rt.spawn(async move {
+            let uri = catalog.video(&track_id).await.unwrap_or_default();
+            let url = uri.strip_prefix("spotify:track:").map(|id| format!("https://open.spotify.com/track/{id}")).unwrap_or_default();
+            let _ = thread.queue(move |catalog| catalog.video_ready(QString::from(track_id.as_str()), QString::from(url.as_str())));
         });
     }
 
