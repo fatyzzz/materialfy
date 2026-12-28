@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Materialfy TV
+Comment=Spotify for the TV, by remote control
+Comment[pt_BR]=Spotify para TV pelo controle remoto
+Comment[ru]=Spotify для телевизора с пультом
+Exec=materialfy-tv
+Icon=materialfy-tv
+Categories=AudioVideo;Audio;Player;
+Terminal=false
