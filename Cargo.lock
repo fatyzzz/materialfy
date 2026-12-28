@@ -4125,6 +4125,7 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "windows-sys 0.61.2",
 ]

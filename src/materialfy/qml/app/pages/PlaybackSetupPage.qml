@@ -28,6 +28,7 @@ Page {
                                  : pst === "error" ? "error" : "setup"
     readonly property bool wide: width - 2 * sideMargin >= 760
     readonly property bool _instant: Theme.reducedMotion === true
+    readonly property bool soloistMode: Settings.soloistSupported === true && Settings.playbackBackend === "soloist" && !Theme.mobile
     readonly property string deviceName: Settings.deviceName !== "" ? Settings.deviceName
                                        : (Devices.thisDeviceName ?? "") !== "" ? Devices.thisDeviceName : "Materialfy"
 
@@ -276,11 +277,16 @@ Page {
                                     Layout.fillWidth: true
                                     text: page.shownMode === "authorizing" ? I18n.t("Permission to play in Spotify apps")
                                         : page.shownMode === "connecting" ? I18n.t("Registering device “{0}”", page.deviceName)
+                                        : page.soloistMode && Settings.soloistState === "pairing" ? I18n.t("Open Spotify and pick “{0}” in Devices", Settings.soloistDeviceName || page.deviceName)
+                                        : page.soloistMode && Settings.soloistState === "notInstalled" ? I18n.t("Download Spotify Soloist below to start playing here")
+                                        : page.soloistMode && Settings.soloistState === "needsApiKey" ? I18n.t("Enter your Spotify Soloist API key below")
+                                        : page.soloistMode && Settings.soloistState === "expired" ? I18n.t("Spotify Soloist build expired — click Update below")
+                                        : page.soloistMode && Settings.soloistState === "ready" ? (Settings.soloistVersion !== "" ? I18n.t("Spotify Soloist {0} · Connected", Settings.soloistVersion) : I18n.t("Spotify Soloist · Connected"))
                                         : Player.localState === "failed" ? I18n.t("Couldn't connect — click “Apply” in the settings below")
                                         : Player.localState === "connecting" ? I18n.t("Connecting…")
                                         : I18n.t("Connected · {0} kbps", Settings.bitrate)
                                     type: "bodySmall"
-                                    color: Player.localState === "failed" && page.shownMode === "done" ? Theme.error : Theme.fgSurfaceVariant
+                                    color: (Player.localState === "failed" || (page.soloistMode && (Settings.soloistState === "expired" || Settings.soloistState === "error"))) && page.shownMode === "done" ? Theme.error : Theme.fgSurfaceVariant
                                     wrapMode: Text.WordWrap
                                     elide: Text.ElideNone
                                 }
@@ -441,6 +447,23 @@ Page {
             ApplyBar {
                 Layout.fillWidth: true
                 shown: page.mode === "done" && Settings.engineRestartPending === true
+            }
+
+            // Spotify Soloist engine selector & setup card (desktop only)
+            Rectangle {
+                visible: Settings.soloistSupported === true && !Theme.mobile && page.mode !== "free" && page.mode !== "signedOut"
+                Layout.fillWidth: true
+                implicitHeight: soloistBox.implicitHeight + 32
+                radius: Theme.shape.extraLarge
+                color: Theme.surfaceContainerHigh
+
+                SoloistPanel {
+                    id: soloistBox
+                    x: 24
+                    y: 16
+                    width: parent.width - 48
+                    compact: !page.wide
+                }
             }
 
             // Заголовок и плотная карточка строк с разделителями

@@ -19,6 +19,8 @@ pub mod session_playlists;
 pub mod session_podcasts;
 pub mod session_reads;
 pub mod sink;
+/// Spotify Soloist local playback backend (official headless Connect receiver + local WebSocket API)
+pub mod soloist;
 pub mod stretch;
 pub mod vis;
 pub mod zeroconf;
@@ -27,3 +29,4 @@ pub use player::{
     Engine, EngineConfig, EngineEvent, Interrupted, LoadSpec, LocalState, LocalTrack, Notify, Playback,
     PlaybackResume, PlayerCommand, RepeatMode, Rootlist, RootlistEntry,
 };
+pub use soloist::{SoloistConfig, SoloistEngine, SoloistStartError, SoloistState};

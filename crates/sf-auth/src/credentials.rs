@@ -30,11 +30,12 @@ pub enum Slot {
     Playback,
     Proxy,
     Musixmatch,
+    Soloist,
 }
 
 impl Slot {
     pub const SPOTIFY: [Self; 3] = [Self::Shared, Self::Personal, Self::Playback];
-    pub const ALL: [Self; 5] = [Self::Shared, Self::Personal, Self::Playback, Self::Proxy, Self::Musixmatch];
+    pub const ALL: [Self; 6] = [Self::Shared, Self::Personal, Self::Playback, Self::Proxy, Self::Musixmatch, Self::Soloist];
 
     fn index(self) -> usize {
         self as usize
@@ -47,6 +48,7 @@ impl Slot {
             Self::Playback => "playback",
             Self::Proxy => "proxy-password",
             Self::Musixmatch => "musixmatch-token",
+            Self::Soloist => "soloist-api-key",
         }
     }
 }
@@ -59,6 +61,8 @@ pub enum Grant {
     Proxy(ProxyPassword),
     /// личный usertoken Musixmatch (Settings → «Тексты»)
     Musixmatch(String),
+    /// personal Spotify Soloist API key (Settings → Playback)
+    Soloist(String),
 }
 
 impl Grant {
@@ -71,6 +75,7 @@ impl Grant {
             }
             (Slot::Proxy, Self::Proxy(password)) => password.valid(),
             (Slot::Musixmatch, Self::Musixmatch(token)) => !token.trim().is_empty(),
+            (Slot::Soloist, Self::Soloist(key)) => !key.trim().is_empty(),
             _ => false,
         }
     }
@@ -311,7 +316,7 @@ type Job = Box<dyn FnOnce(&mut dyn ProtectedStore) + Send>;
 struct Inner {
     state_dir: PathBuf,
     profile: String,
-    generations: [AtomicU64; 5],
+    generations: [AtomicU64; 6],
     // только вокруг крошечных файлов-маркеров, никогда вокруг вызова хранилища ОС
     markers: Mutex<()>,
     jobs: mpsc::SyncSender<Job>,
@@ -424,6 +429,11 @@ impl Store {
     /// "keyring" — секреты в хранилище ОС, "" — недоступно (для Auth.tokenStorage).
     pub fn backend_name(&self) -> &'static str {
         if self.inner.available.load(Ordering::Relaxed) { "keyring" } else { "" }
+    }
+
+    /// Whether the revocation marker file for `slot` marks it as explicitly revoked.
+    pub fn is_revoked(&self, slot: Slot) -> bool {
+        matches!(self.marker(slot), Ok(Some(marker)) if marker.revoked)
     }
 
     fn marker_path(&self, slot: Slot) -> PathBuf {
@@ -694,6 +704,14 @@ mod tests {
         })
     }
 
+    fn musixmatch_token() -> Grant {
+        Grant::Musixmatch("dummy-mxm-token".into())
+    }
+
+    fn soloist_key() -> Grant {
+        Grant::Soloist("dummy-soloist-key".into())
+    }
+
     #[tokio::test]
     async fn a_recorded_credential_profile_keeps_grants_and_revocation_markers() {
         let fixture = Fixture::new();
@@ -713,7 +731,14 @@ mod tests {
     #[tokio::test]
     async fn all_grants_survive_restart_and_markers_hold_no_secrets() {
         let f = Fixture::new();
-        let grants = [web(DEFAULT_WEB_CLIENT_ID), web("dummy-personal-client"), playback(), proxy_password()];
+        let grants = [
+            web(DEFAULT_WEB_CLIENT_ID),
+            web("dummy-personal-client"),
+            playback(),
+            proxy_password(),
+            musixmatch_token(),
+            soloist_key(),
+        ];
         for (slot, grant) in Slot::ALL.into_iter().zip(grants.iter()) {
             f.store.lease(slot).save(grant.clone()).await.unwrap();
             let marker = std::fs::read_to_string(f.store.marker_path(slot)).unwrap();
@@ -725,7 +750,7 @@ mod tests {
             assert!(loaded.grant == Some(grant));
             assert_eq!(loaded.warning, None);
         }
-        assert_eq!(f.fake.lock().unwrap().values.len(), 4);
+        assert_eq!(f.fake.lock().unwrap().values.len(), 6);
         for slot in Slot::ALL {
             assert_eq!(restarted.lease(slot).slot(), slot);
         }

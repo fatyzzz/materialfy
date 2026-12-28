@@ -39,6 +39,11 @@ use mf_platform::{SettingKey, SettingsStore};
 
 pub use auth::{AuthEvent, AuthService, AuthSnapshot, AuthState, PlaybackAuthState, ProxyInput};
 pub use sf_auth::{Grant, ManualProxy, ProxyConfig, ProxyMode, set_browser_opener};
+
+/// Open Spotify's official Soloist documentation in the user's browser.
+pub fn open_soloist_docs() -> Result<(), String> {
+    sf_auth::open_browser("https://developer.spotify.com/documentation/soloist")
+}
 pub use catalog::{AlbumPage, ArtistPage, CatalogService, EpisodePage, SearchKind, SearchResults, ShowPage};
 pub use devices::{DevicesEvent, DevicesService, DevicesSnapshot};
 pub use history::{HistoryEvent, HistoryService, PlayRecord};

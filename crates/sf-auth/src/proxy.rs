@@ -135,6 +135,17 @@ impl ProxyConfig {
         }
     }
 
+    /// Proxy URL (including credentials when configured) for child processes that support standard
+    /// proxy environment variables (HTTP/HTTPS/SOCKS5, e.g. libcurl-based Spotify Soloist).
+    /// Never log the returned URL directly.
+    pub fn proxy_url(&self) -> Option<reqwest::Url> {
+        match self {
+            Self::Http(manual) | Self::Socks(manual) => manual.librespot_url(),
+            Self::System => system_http_proxy(),
+            Self::Invalid(_) | Self::Off => None,
+        }
+    }
+
     /// Выбранный вручную прокси, через который librespot пойти не может (SOCKS5): движок тогда не запускают,
     /// чтобы он не ушёл к Spotify напрямую. Текст — для интерфейса.
     pub fn engine_unsupported(&self) -> Option<String> {
@@ -364,6 +375,10 @@ mod tests {
         assert_eq!(socks.redacted().scheme(), "socks5h");
         assert_eq!(socks.redacted().port(), Some(1080));
         assert_eq!(ProxyConfig::Socks(socks.clone()).librespot_url(), None);
+        assert_eq!(
+            ProxyConfig::Socks(socks.clone()).proxy_url().as_ref().map(reqwest::Url::as_str),
+            Some("socks5h://127.0.0.1:1080")
+        );
         assert!(ProxyConfig::Socks(socks).engine_unsupported().is_some());
         assert_eq!(ProxyConfig::Http(manual(ManualKind::Http, "127.0.0.1", "7890", "", "").unwrap()).engine_unsupported(), None);
         assert_eq!(ProxyConfig::System.engine_unsupported(), None);

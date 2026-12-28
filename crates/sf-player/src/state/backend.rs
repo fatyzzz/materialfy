@@ -23,13 +23,21 @@ pub trait WebBackend: Send + Sync {
     fn fetch_cover(&self, url: String) -> BoxFuture<Result<PathBuf, String>>;
 }
 
-/// Локальный движок librespot с точки зрения ядра.
+/// Локальный движок (librespot или Spotify Soloist) с точки зрения ядра.
 pub trait LocalEngine: Send + Sync {
     fn command(&self, command: PlayerCommand) -> Result<(), String>;
     /// уровень звука 0..1 для «дыхания» обложки
     fn level(&self) -> f64;
     /// Гейт уровня: пока false, движок не наполняет tap (AudioTap::set_wanted).
     fn set_levels_wanted(&self, _wanted: bool) {}
+    /// Whether manual queue clear/reorder commands are supported locally.
+    fn supports_queue_edit(&self) -> bool {
+        true
+    }
+    /// Whether this local playback engine is Spotify Soloist.
+    fn is_soloist(&self) -> bool {
+        false
+    }
 }
 
 /// Engine + его tap уровня.

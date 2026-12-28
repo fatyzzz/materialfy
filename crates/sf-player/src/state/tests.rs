@@ -581,13 +581,21 @@ fn a_key_refused_again_after_a_reconnect_blames_the_account() {
         shown
     };
     let reconnecting = mf_i18n::t("Spotify audio dropped out. Reconnecting playback…");
+    assert!(!core.audio_key_refused);
     assert!(refuse(&mut core).contains(&reconnecting));
-    assert!(refuse(&mut core).contains(&mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT)));
+    assert!(!core.audio_key_refused, "first refusal tries a reconnect before blaming the account");
+    let expected_key = key_refused_for_account_key(crate::engine::soloist::supported_on_platform());
+    assert!(refuse(&mut core).contains(&mf_i18n::t(expected_key)));
+    assert!(core.audio_key_refused, "repeated refusal flags the account so UI can offer Soloist");
+    assert_eq!(key_refused_for_account_key(false), KEY_REFUSED_FOR_ACCOUNT);
+    assert!(!KEY_REFUSED_FOR_ACCOUNT.contains("Soloist"));
+    assert_eq!(key_refused_for_account_key(true), KEY_REFUSED_FOR_ACCOUNT_WITH_SOLOIST);
     let mut played = core.local.clone();
     played.error = None;
     played.playback = Playback::Playing;
     core.handle_local(played);
     core.take_effects();
+    assert!(!core.audio_key_refused, "a track that played clears the account-refusal flag");
     assert!(refuse(&mut core).contains(&reconnecting), "a track that played resets the count");
 }
 
@@ -2658,6 +2666,8 @@ mod actor {
                 name: "This PC".into(),
                 bitrate: 320,
                 autoplay: true,
+                queue_editable: true,
+                is_soloist: false,
             }))
             .await;
         }
@@ -2717,6 +2727,45 @@ mod actor {
         assert_eq!(rig.model, *snapshot.queue);
         assert_eq!(uris(&snapshot.queue)[0].1, "spotify:track:q");
         assert_eq!(snapshot.current_index, 0);
+    }
+
+    #[tokio::test]
+    async fn soloist_snapshot_exposes_lossless_codec_and_read_only_queue() {
+        let mut rig = Rig::new();
+        let engine = rig.engine.clone() as Arc<dyn LocalEngine>;
+        rig.send(Msg::Local(LocalMsg::Ready {
+            engine,
+            device_id: "soloist-raw".into(),
+            name: "Materialfy · PC".into(),
+            bitrate: 320,
+            autoplay: true,
+            queue_editable: false,
+            is_soloist: true,
+        }))
+        .await;
+
+        rig.send(Msg::Local(LocalMsg::DeviceId("connect-cluster-id".into()))).await;
+
+        rig.send(Msg::Engine(Box::new(crate::engine::EngineEvent::State(LocalState {
+            connected: true,
+            playback: Playback::Playing,
+            track: Some(LocalTrack { uri: "spotify:track:a".into(), title: "Lossless Track".into(), duration_ms: 180_000, ..Default::default() }),
+            track_sequence: 1,
+            codec: Some("FLAC 24-bit".into()),
+            context_uri: Some("spotify:playlist:p".into()),
+            ..Default::default()
+        }))))
+        .await;
+
+        let snapshot = rig.snapshot.borrow().clone();
+        assert!(snapshot.is_local);
+        assert!(snapshot.is_soloist);
+        assert!(!snapshot.audio_key_refused);
+        assert_eq!(snapshot.codec, "FLAC 24-bit");
+        assert_eq!(snapshot.device.as_ref().map(|d| d.id.as_str()), Some("connect-cluster-id"));
+        assert!(!snapshot.can_clear_queue, "Soloist queue isn't locally editable");
+        assert!(!snapshot.queue_reorderable, "Soloist queue isn't locally reorderable");
+        assert!(!snapshot.smart_shuffle_available, "Smart Shuffle lens reload is librespot-only");
     }
 
     #[tokio::test]

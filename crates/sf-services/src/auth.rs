@@ -108,6 +108,17 @@ pub struct AuthSnapshot {
     pub proxy_error: String,
     /// личный токен Musixmatch сохранён (сам токен — только в хранилище секретов и в musixmatch_token)
     pub musixmatch_token_set: bool,
+    /// Spotify Soloist desktop backend status
+    pub soloist_supported: bool,
+    pub soloist_installed: bool,
+    pub soloist_version: String,
+    pub soloist_binary_path: String,
+    pub soloist_key_set: bool,
+    /// "stopped" | "notInstalled" | "downloading" | "needsApiKey" | "starting" | "pairing" | "ready" | "expired" | "error"
+    pub soloist_state: String,
+    pub soloist_error: String,
+    /// Spotify Connect device name to select once when pairing Soloist
+    pub soloist_device_name: String,
     /// параметры движка в настройках (glue::engine_config) отличаются от запущенного; сброс — в restart_engine
     pub engine_restart_pending: bool,
 }
@@ -162,14 +173,18 @@ const ENGINE_KEYS: [SettingKey; 7] = [
     SettingKey::AudioCacheMb,
 ];
 
-/// Отпечаток адреса прокси движка (с логином): заметить смену, не храня пароль в открытом виде.
-fn proxy_fingerprint(proxy: &ProxyConfig) -> Option<u64> {
+/// Отпечаток политики и адреса прокси движка (с логином): заметить смену, не храня пароль в открытом виде.
+fn proxy_fingerprint(proxy: &ProxyConfig) -> u64 {
     use std::hash::{Hash, Hasher};
-    proxy.librespot_url().map(|url| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(proxy).hash(&mut hasher);
+    if let Some(url) = proxy.proxy_url() {
         url.as_str().hash(&mut hasher);
-        hasher.finish()
-    })
+    }
+    if let ProxyConfig::Invalid(err) = proxy {
+        err.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Чем запущенный движок отличается от настроек (без tap/eq/громкости/autoplay).
@@ -183,7 +198,10 @@ struct EngineKey {
     audio_cache_dir: Option<PathBuf>,
     audio_cache_limit: Option<u64>,
     /// отпечаток адреса прокси движка: в адресе может быть пароль, а ключ попадает в отладочный вывод
-    proxy: Option<u64>,
+    proxy: u64,
+    observer_only: bool,
+    soloist_binary: Option<PathBuf>,
+    soloist_has_key: bool,
 }
 
 impl EngineKey {
@@ -197,6 +215,9 @@ impl EngineKey {
             audio_cache_dir: config.audio_cache_dir.clone(),
             audio_cache_limit: config.audio_cache_limit,
             proxy: proxy_fingerprint(&config.proxy),
+            observer_only: config.observer_only,
+            soloist_binary: config.soloist.as_ref().map(|s| s.binary.clone()),
+            soloist_has_key: config.soloist.is_some(),
         }
     }
 }
@@ -240,6 +261,13 @@ struct Inner {
     /// карточка аккаунта уже из сессии librespot: профиль Web API её не заменяет, только дополняет
     session_profile: bool,
     proxy: ProxyConfig,
+    /// Personal Spotify Soloist API key loaded from OS keyring (never logged or sent to QML).
+    soloist_api_key: Option<String>,
+    soloist_downloading: bool,
+    soloist_download_error: Option<String>,
+    soloist_runtime: sf_player::SoloistState,
+    soloist_binary: Option<PathBuf>,
+    soloist_version: String,
 }
 
 pub struct AuthService {
@@ -370,6 +398,35 @@ impl AuthService {
         store: sf_auth::Store,
     ) -> Arc<Self> {
         let personal = settings.get_str(SettingKey::WebClientId).trim().to_owned();
+        let soloist_supported = sf_player::engine::soloist::supported_on_platform();
+        let want_soloist = soloist_supported && settings.get_str(SettingKey::PlaybackBackend) == "soloist";
+        let soloist_binary = if soloist_supported {
+            sf_player::engine::soloist::resolve_binary(
+                &settings.get_str(SettingKey::SoloistPath),
+                &mf_platform::dirs::soloist_bin_dir(),
+            )
+        } else {
+            None
+        };
+        // Never spawn `soloist --version` synchronously on startup (and never probe when librespot is selected).
+        let soloist_version = String::new();
+        let soloist_device_name = {
+            let name = settings.get_str(SettingKey::DeviceName);
+            if name.trim().is_empty() { crate::devices::DevicesService::default_device_name() } else { name }
+        };
+        let soloist_stored_key = !store.is_revoked(Slot::Soloist)
+            && sf_player::engine::soloist::has_stored_api_key(&mf_platform::dirs::soloist_data_dir());
+        let initial_soloist_state = if !soloist_supported {
+            "stopped"
+        } else if soloist_binary.is_none() {
+            "notInstalled"
+        } else if !soloist_stored_key {
+            "needsApiKey"
+        } else if want_soloist {
+            "starting"
+        } else {
+            "stopped"
+        };
         // до start() входа нет: с --offline оболочка start() не зовёт, «Входим…» висеть не должно
         let snapshot = AuthSnapshot {
             state: AuthState::SignedOut,
@@ -377,6 +434,13 @@ impl AuthService {
             personal_state: "none".to_owned(),
             personal_client_id: personal,
             web_state: "none".to_owned(),
+            soloist_supported,
+            soloist_installed: soloist_binary.is_some(),
+            soloist_version: soloist_version.clone(),
+            soloist_binary_path: soloist_binary.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            soloist_key_set: soloist_stored_key,
+            soloist_state: initial_soloist_state.to_owned(),
+            soloist_device_name,
             ..Default::default()
         };
         // тот же прокси, что у HTTP-клиента из Services::start; пароль подставит restore()
@@ -409,10 +473,21 @@ impl AuthService {
                 premium: None,
                 session_profile: false,
                 proxy,
+                soloist_api_key: None,
+                soloist_downloading: false,
+                soloist_download_error: None,
+                soloist_runtime: sf_player::SoloistState::Stopped,
+                soloist_binary,
+                soloist_version,
             }),
             me: me.clone(),
         });
         service.spawn_watchers();
+        if want_soloist
+            && let Some(binary) = lock(&service.inner).soloist_binary.clone()
+        {
+            service.probe_soloist_version_async(binary);
+        }
         service
     }
 
@@ -422,13 +497,21 @@ impl AuthService {
         self.rt.spawn(async move {
             loop {
                 match keys.recv().await {
+                    Ok(SettingKey::PlaybackBackend | SettingKey::SoloistPath) => {
+                        let Some(service) = me.upgrade() else { return };
+                        service.on_soloist_setting_changed();
+                    }
                     Ok(key) if ENGINE_KEYS.contains(&key) => {
                         let Some(service) = me.upgrade() else { return };
+                        if key == SettingKey::DeviceName {
+                            service.recompute_soloist_snapshot();
+                        }
                         service.recheck_engine_settings();
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let Some(service) = me.upgrade() else { return };
+                        service.recompute_soloist_snapshot();
                         service.recheck_engine_settings();
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
@@ -447,6 +530,18 @@ impl AuthService {
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return,
                 }
+            }
+        });
+        let mut soloist = self.player.soloist_status();
+        let me = self.me.clone();
+        self.rt.spawn(async move {
+            loop {
+                if soloist.changed().await.is_err() {
+                    return;
+                }
+                let state = soloist.borrow_and_update().clone();
+                let Some(service) = me.upgrade() else { return };
+                service.mirror_soloist(state);
             }
         });
     }
@@ -581,6 +676,21 @@ impl AuthService {
             }
             Err(error) => tracing::warn!("musixmatch token not read: {error:#}"),
         }
+        let mut soloist_retry = false;
+        match self.store.lease(Slot::Soloist).load().await {
+            Ok(loaded) => {
+                if let Some(StoredGrant::Soloist(key)) = loaded.grant {
+                    lock(&self.inner).soloist_api_key = Some(key);
+                }
+            }
+            Err(error) => {
+                if matches!(error, StoreError::Timeout | StoreError::Locked) {
+                    soloist_retry = true;
+                }
+                tracing::warn!("soloist api key not read: {error:#}");
+            }
+        }
+        self.recompute_soloist_snapshot();
 
         let personal_id = self.settings.get_str(SettingKey::WebClientId).trim().to_owned();
         self.api.set_state(ApiSource::Shared, SessionState::Authorizing);
@@ -601,6 +711,17 @@ impl AuthService {
                     if let Some(warning) = loaded.warning {
                         tracing::warn!("saved sign-in: {warning}");
                         self.update(|s| s.error_text = warning.to_string());
+                    }
+                    // If the keyring just became unlocked after Slot::Soloist timed out on the unlock prompt,
+                    // retry reading Soloist's key right before starting the playback engine.
+                    if soloist_retry && loaded.grant.is_some() {
+                        soloist_retry = false;
+                        if let Ok(reloaded) = self.store.lease(Slot::Soloist).load().await
+                            && let Some(StoredGrant::Soloist(key)) = reloaded.grant
+                        {
+                            lock(&self.inner).soloist_api_key = Some(key);
+                            self.recompute_soloist_snapshot();
+                        }
                     }
                     loaded.grant
                 }
@@ -1198,27 +1319,105 @@ impl AuthService {
     }
 
     fn resume_engine(&self) {
-        if !self.settings.get_bool(SettingKey::PlaybackAuthorized) {
+        let want_soloist = self.settings.get_str(SettingKey::PlaybackBackend) == "soloist"
+            && sf_player::engine::soloist::supported_on_platform();
+        if !self.settings.get_bool(SettingKey::PlaybackAuthorized) && !want_soloist {
             return;
         }
-        let grant = {
+        let (grant, proxy, soloist_key) = {
             let inner = lock(&self.inner);
             if inner.engine_busy || inner.engine_running.is_some() || inner.premium == Some(false) {
                 return;
             }
-            inner.playback_grant.clone()
+            (inner.playback_grant.clone(), inner.proxy.clone(), inner.soloist_api_key.clone())
         };
-        let Some(credentials) = grant else { return };
-        if !self.account_matches(&credentials) {
+        if let Some(credentials) = grant {
+            if !self.account_matches(&credentials) {
+                self.player.expect_local(false);
+                lock(&self.inner).playback_grant = None;
+                self.update(|s| {
+                    s.playback = PlaybackAuthState::None;
+                    s.playback_error = mf_i18n::t(OTHER_ACCOUNT);
+                });
+                return;
+            }
+            self.connect_engine(credentials);
+            return;
+        }
+        // Web API sign-in without a librespot grant can still run Spotify Soloist locally.
+        if want_soloist && self.is_signed_in() {
+            let config = crate::glue::engine_config_with_soloist(&self.settings, proxy, soloist_key);
+            if let Some(soloist) = config.soloist.clone() {
+                self.connect_soloist_only(config, soloist);
+            }
+        }
+    }
+
+    fn connect_soloist_only(&self, config: EngineConfig, soloist: sf_player::SoloistConfig) {
+        if let Err(error) = self.http.client() {
             self.player.expect_local(false);
-            lock(&self.inner).playback_grant = None;
             self.update(|s| {
-                s.playback = PlaybackAuthState::None;
-                s.playback_error = mf_i18n::t(OTHER_ACCOUNT);
+                s.playback = PlaybackAuthState::Error;
+                s.playback_error = mf_i18n::tf(NETWORK_MISCONFIGURED, &[&error]);
             });
             return;
         }
-        self.connect_engine(credentials);
+        let (epoch, generation) = {
+            let mut inner = lock(&self.inner);
+            if inner.engine_busy || inner.premium == Some(false) {
+                return;
+            }
+            inner.engine_busy = true;
+            inner.engine_epoch += 1;
+            (inner.engine_epoch, inner.generation)
+        };
+        let key = EngineKey::of(&config);
+        self.update(|s| {
+            s.playback = PlaybackAuthState::Connecting;
+            s.playback_error.clear();
+        });
+        self.spawn(move |service| async move {
+            let result = tokio::time::timeout(CONNECT_DEADLINE, service.player.connect_soloist_only(config, soloist)).await;
+            let stale = {
+                let mut inner = lock(&service.inner);
+                let stale = inner.engine_epoch != epoch || inner.generation != generation;
+                if !stale {
+                    inner.engine_busy = false;
+                }
+                stale
+            };
+            if stale {
+                if matches!(result, Ok(Ok(_))) {
+                    service.player.disconnect_local();
+                }
+                return;
+            }
+            match result {
+                Ok(Ok(started)) => {
+                    lock(&service.inner).engine_running = Some(key);
+                    service.update(|s| {
+                        s.playback = PlaybackAuthState::Ready;
+                        s.playback_error.clear();
+                    });
+                    service.recheck_engine_settings();
+                    service.emit(AuthEvent::PlaybackReady(started.device_id));
+                }
+                Ok(Err(error)) => {
+                    lock(&service.inner).engine_running = None;
+                    service.update(|s| {
+                        s.playback = PlaybackAuthState::Error;
+                        s.playback_error = error;
+                    });
+                }
+                Err(_) => {
+                    lock(&service.inner).engine_running = None;
+                    service.update(|s| {
+                        s.playback = PlaybackAuthState::Error;
+                        s.playback_error = mf_i18n::t("Spotify Soloist didn't start in time");
+                    });
+                }
+            }
+        });
     }
 
     fn connect_engine(&self, credentials: Credentials) {
@@ -1236,7 +1435,7 @@ impl AuthService {
             self.session_login_failed(&text);
             return;
         }
-        let (epoch, generation, proxy) = {
+        let (epoch, generation, proxy, soloist_key) = {
             let mut inner = lock(&self.inner);
             if inner.engine_busy {
                 return;
@@ -1248,13 +1447,13 @@ impl AuthService {
             }
             inner.engine_busy = true;
             inner.engine_epoch += 1;
-            (inner.engine_epoch, inner.generation, inner.proxy.clone())
+            (inner.engine_epoch, inner.generation, inner.proxy.clone(), inner.soloist_api_key.clone())
         };
         self.update(|s| {
             s.playback = PlaybackAuthState::Connecting;
             s.playback_error.clear();
         });
-        let config = crate::glue::engine_config(&self.settings, proxy);
+        let config = crate::glue::engine_config_with_soloist(&self.settings, proxy, soloist_key);
         let key = EngineKey::of(&config);
         self.spawn(move |service| async move {
             let result = tokio::time::timeout(CONNECT_DEADLINE, service.player.connect_local(credentials, config)).await;
@@ -1346,6 +1545,14 @@ impl AuthService {
         let local = self.player.local_playback();
         let running = lock(&self.inner).engine_running.is_some();
         if !running {
+            if matches!(local, LocalPlayback::Ready { .. }) {
+                self.update(|s| {
+                    if s.playback == PlaybackAuthState::Error {
+                        s.playback = PlaybackAuthState::Ready;
+                        s.playback_error.clear();
+                    }
+                });
+            }
             return;
         }
         match local {
@@ -1367,7 +1574,11 @@ impl AuthService {
                 }
             }),
             LocalPlayback::Unavailable => {
-                self.forget_engine();
+                // Keep engine_running intact while Soloist (or the hidden observer waiting on Soloist setup/pairing)
+                // is still hosted so settings diffing and lifecycle callbacks stay active.
+                if !self.player.is_soloist() && self.player.session().is_none() {
+                    self.forget_engine();
+                }
             }
             LocalPlayback::Connecting => {}
         }
@@ -1779,11 +1990,11 @@ impl AuthService {
         });
     }
 
-    /// Перезапустить движок с текущими настройками (glue::engine_config) — «Применить» в ApplyBar.
+    /// Перезапустить движок с текущими настройками (glue::engine_config_with_soloist) — «Применить» в ApplyBar.
     pub fn restart_engine(&self) {
-        let (running, proxy) = {
+        let (running, proxy, soloist_key) = {
             let inner = lock(&self.inner);
-            (inner.engine_running.is_some(), inner.proxy.clone())
+            (inner.engine_running.is_some(), inner.proxy.clone(), inner.soloist_api_key.clone())
         };
         if running && proxy.engine_unsupported().is_some() {
             {
@@ -1797,25 +2008,252 @@ impl AuthService {
             return;
         }
         if running {
-            let config = crate::glue::engine_config(&self.settings, proxy);
+            let config = crate::glue::engine_config_with_soloist(&self.settings, proxy, soloist_key);
             lock(&self.inner).engine_running = Some(EngineKey::of(&config));
             self.player.restart_engine(config);
-        } else if self.snapshot.borrow().playback == PlaybackAuthState::Error {
+        } else if self.snapshot.borrow().playback == PlaybackAuthState::Error
+            || (self.settings.get_str(SettingKey::PlaybackBackend) == "soloist" && self.is_signed_in())
+        {
             self.resume_engine();
         }
         self.update(|s| s.engine_restart_pending = false);
     }
 
     fn recheck_engine_settings(&self) {
-        let (running, proxy) = {
+        let (running, proxy, soloist_key) = {
             let inner = lock(&self.inner);
-            (inner.engine_running.clone(), inner.proxy.clone())
+            (inner.engine_running.clone(), inner.proxy.clone(), inner.soloist_api_key.clone())
         };
         let pending = match running {
-            Some(running) => EngineKey::of(&crate::glue::engine_config(&self.settings, proxy)) != running,
+            Some(running) => EngineKey::of(&crate::glue::engine_config_with_soloist(&self.settings, proxy, soloist_key)) != running,
             None => false,
         };
         self.update(|s| s.engine_restart_pending = pending);
+    }
+
+    // --- Spotify Soloist management -------------------------------------------------------------
+
+    fn mirror_soloist(&self, runtime: sf_player::SoloistState) {
+        {
+            let mut inner = lock(&self.inner);
+            if let sf_player::SoloistState::Ready { ref version, .. } = runtime
+                && !version.is_empty()
+            {
+                inner.soloist_version = version.clone();
+            }
+            inner.soloist_runtime = runtime;
+        }
+        self.recompute_soloist_snapshot();
+    }
+
+    fn recompute_soloist_snapshot(&self) {
+        let supported = sf_player::engine::soloist::supported_on_platform();
+        let want_soloist = self.settings.get_str(SettingKey::PlaybackBackend) == "soloist" && supported;
+        let device_name = {
+            let name = self.settings.get_str(SettingKey::DeviceName);
+            if name.trim().is_empty() { crate::devices::DevicesService::default_device_name() } else { name }
+        };
+        let stored_key = !self.store.is_revoked(Slot::Soloist)
+            && sf_player::engine::soloist::has_stored_api_key(&mf_platform::dirs::soloist_data_dir());
+        let (installed, version, binary_path, key_set, state_str, error_str) = {
+            let inner = lock(&self.inner);
+            let installed = inner.soloist_binary.is_some();
+            let key_set = inner.soloist_api_key.as_ref().is_some_and(|k| !k.trim().is_empty()) || stored_key;
+            let path = inner.soloist_binary.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            let (state_str, error_str) = if !supported {
+                ("stopped".to_owned(), String::new())
+            } else if inner.soloist_downloading {
+                ("downloading".to_owned(), String::new())
+            } else if let Some(err) = &inner.soloist_download_error {
+                ("error".to_owned(), err.clone())
+            } else if !installed {
+                ("notInstalled".to_owned(), String::new())
+            } else if !key_set {
+                ("needsApiKey".to_owned(), String::new())
+            } else if !want_soloist {
+                ("stopped".to_owned(), String::new())
+            } else {
+                let st = &inner.soloist_runtime;
+                let err = match st {
+                    sf_player::SoloistState::Failed(msg) => msg.clone(),
+                    sf_player::SoloistState::Expired => mf_i18n::t(
+                        "This Spotify Soloist build has expired. Download the latest build to continue",
+                    ),
+                    _ => String::new(),
+                };
+                (st.as_str().to_owned(), err)
+            };
+            (installed, inner.soloist_version.clone(), path, key_set, state_str, error_str)
+        };
+        self.update(|s| {
+            s.soloist_supported = supported;
+            s.soloist_installed = installed;
+            s.soloist_version = version;
+            s.soloist_binary_path = binary_path;
+            s.soloist_key_set = key_set;
+            s.soloist_state = state_str;
+            s.soloist_error = error_str;
+            s.soloist_device_name = device_name;
+        });
+    }
+
+    fn on_soloist_setting_changed(&self) {
+        self.refresh_soloist_binary(false);
+        self.recompute_soloist_snapshot();
+        self.recheck_engine_settings();
+        // Automatically apply backend / Soloist path switches when signed in so users don't hit an extra Apply step.
+        if self.is_signed_in() {
+            let needs_apply = self.snapshot.borrow().engine_restart_pending
+                || (self.settings.get_str(SettingKey::PlaybackBackend) == "soloist"
+                    && lock(&self.inner).engine_running.is_none());
+            if needs_apply {
+                self.restart_engine();
+            }
+        }
+    }
+
+    fn probe_soloist_version_async(&self, binary: PathBuf) {
+        self.spawn(move |service| async move {
+            let version = sf_player::engine::soloist::probe_version_async(&binary)
+                .await
+                .unwrap_or_default();
+            let updated = {
+                let mut inner = lock(&service.inner);
+                if inner.soloist_binary.as_ref() == Some(&binary) && inner.soloist_version != version {
+                    inner.soloist_version = version;
+                    true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                service.recompute_soloist_snapshot();
+            }
+        });
+    }
+
+    fn refresh_soloist_binary(&self, force_probe: bool) {
+        if !sf_player::engine::soloist::supported_on_platform() {
+            return;
+        }
+        let custom = self.settings.get_str(SettingKey::SoloistPath);
+        let binary = sf_player::engine::soloist::resolve_binary(&custom, &mf_platform::dirs::soloist_bin_dir());
+        let want_soloist = self.settings.get_str(SettingKey::PlaybackBackend) == "soloist";
+        let should_probe = {
+            let mut inner = lock(&self.inner);
+            let changed = inner.soloist_binary != binary;
+            inner.soloist_binary = binary.clone();
+            if changed || binary.is_none() {
+                inner.soloist_version.clear();
+            }
+            inner.soloist_download_error = None;
+            (want_soloist || force_probe) && (changed || force_probe || inner.soloist_version.is_empty())
+        };
+        if should_probe && let Some(path) = binary {
+            self.probe_soloist_version_async(path);
+        }
+    }
+
+    /// Re-scan Soloist binary & version (e.g. after manual install or path edit).
+    pub fn refresh_soloist(&self) {
+        self.refresh_soloist_binary(true);
+        self.recompute_soloist_snapshot();
+        self.recheck_engine_settings();
+    }
+
+    /// Switch local playback backend to Spotify Soloist (one-click action from audio-key refusal banner).
+    pub fn use_soloist(&self) {
+        if !sf_player::engine::soloist::supported_on_platform() {
+            return;
+        }
+        self.settings.set(SettingKey::PlaybackBackend, SettingValue::Str("soloist".into()));
+    }
+
+    /// Save (or clear if empty) the user's personal Spotify Soloist API key in the OS credential store.
+    pub fn set_soloist_api_key(&self, key: &str) {
+        let key = key.trim().to_owned();
+        {
+            let mut inner = lock(&self.inner);
+            inner.soloist_api_key = (!key.is_empty()).then(|| key.clone());
+            inner.soloist_download_error = None;
+        }
+        if key.is_empty() {
+            let _ = self.store.revoke(Slot::Soloist);
+            self.delete_slot(Slot::Soloist);
+            sf_player::engine::soloist::remove_stored_api_key(&mf_platform::dirs::soloist_data_dir());
+        } else {
+            self.store.invalidate(Slot::Soloist);
+            let pending = self.store.lease(Slot::Soloist).save(StoredGrant::Soloist(key));
+            let notice = self.storage_notice();
+            self.rt.spawn(async move {
+                if let Err(error) = pending.await {
+                    notice(error);
+                }
+            });
+        }
+        self.recompute_soloist_snapshot();
+        self.recheck_engine_settings();
+        if self.settings.get_str(SettingKey::PlaybackBackend) == "soloist"
+            && self.is_signed_in()
+            && lock(&self.inner).soloist_binary.is_some()
+        {
+            self.restart_engine();
+        }
+    }
+
+    /// Download (or update) the official Spotify Soloist binary into Materialfy's managed folder.
+    pub fn download_soloist(&self) {
+        if !sf_player::engine::soloist::supported_on_platform() {
+            return;
+        }
+        {
+            let mut inner = lock(&self.inner);
+            if inner.soloist_downloading {
+                return;
+            }
+            inner.soloist_downloading = true;
+            inner.soloist_download_error = None;
+        }
+        self.recompute_soloist_snapshot();
+        let http = self.http.clone();
+        self.spawn(move |service| async move {
+            let bin_dir = mf_platform::dirs::soloist_bin_dir();
+            let result = sf_player::engine::soloist::download_binary(&http, &bin_dir).await;
+            match result {
+                Ok(path) => {
+                    let version = sf_player::engine::soloist::probe_version_async(&path)
+                        .await
+                        .unwrap_or_default();
+                    {
+                        let mut inner = lock(&service.inner);
+                        inner.soloist_downloading = false;
+                        inner.soloist_download_error = None;
+                        inner.soloist_binary = Some(path);
+                        inner.soloist_version = version;
+                        if matches!(inner.soloist_runtime, sf_player::SoloistState::Expired | sf_player::SoloistState::Failed(_)) {
+                            inner.soloist_runtime = sf_player::SoloistState::Stopped;
+                        }
+                    }
+                    // Clear custom path override if it was pointing elsewhere so the freshly downloaded binary is used.
+                    if !service.settings.get_str(SettingKey::SoloistPath).trim().is_empty() {
+                        service.settings.set(SettingKey::SoloistPath, SettingValue::Str(String::new()));
+                    }
+                    service.recompute_soloist_snapshot();
+                    service.recheck_engine_settings();
+                    if service.settings.get_str(SettingKey::PlaybackBackend) == "soloist" && service.is_signed_in() {
+                        service.restart_engine();
+                    }
+                }
+                Err(error) => {
+                    {
+                        let mut inner = lock(&service.inner);
+                        inner.soloist_downloading = false;
+                        inner.soloist_download_error = Some(error);
+                    }
+                    service.recompute_soloist_snapshot();
+                }
+            }
+        });
     }
 
     // --- личный Client ID и прокси --------------------------------------------------------------

@@ -68,6 +68,8 @@ pub mod qobject {
         #[qproperty(QString, uri, READ, NOTIFY = track_changed)]
         #[qproperty(bool, is_episode, cxx_name = "isEpisode", READ, NOTIFY = track_changed)]
         #[qproperty(bool, is_local, cxx_name = "isLocal", READ, NOTIFY = device_changed)]
+        #[qproperty(bool, is_soloist, cxx_name = "isSoloist", READ, NOTIFY = device_changed)]
+        #[qproperty(bool, audio_key_refused, cxx_name = "audioKeyRefused", READ, NOTIFY = device_changed)]
         #[qproperty(bool, remote, READ, NOTIFY = device_changed)]
         #[qproperty(QMap_QString_QVariant, device, READ, NOTIFY = device_changed)]
         #[qproperty(QString, local_state, cxx_name = "localState", READ, NOTIFY = device_changed)]
@@ -259,6 +261,8 @@ pub struct PlayerRust {
     uri: QString,
     is_episode: bool,
     is_local: bool,
+    is_soloist: bool,
+    audio_key_refused: bool,
     remote: bool,
     device: QVariantMap,
     local_state: QString,
@@ -324,6 +328,8 @@ impl Default for PlayerRust {
             uri: QString::default(),
             is_episode: false,
             is_local: false,
+            is_soloist: false,
+            audio_key_refused: false,
             remote: false,
             device: QVariantMap::default(),
             local_state: QString::from("unavailable"),
@@ -957,6 +963,8 @@ impl qobject::Player {
         let remote = !s.is_local && s.device.is_some();
         if device_changed
             || self.is_local != s.is_local
+            || self.is_soloist != s.is_soloist
+            || self.audio_key_refused != s.audio_key_refused
             || self.remote != remote
             || self.local_state != local_state
             || self.can_control != s.can_control
@@ -970,6 +978,8 @@ impl qobject::Player {
                 this.device_item = s.device.clone();
             }
             this.is_local = s.is_local;
+            this.is_soloist = s.is_soloist;
+            this.audio_key_refused = s.audio_key_refused;
             this.remote = remote;
             this.local_state = local_state;
             this.can_control = s.can_control;
