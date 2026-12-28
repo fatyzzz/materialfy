@@ -11,10 +11,10 @@ use cxx_qt_lib::QString;
 use serde_json::{Map, Value};
 use md3_model::{PlayContext, contexts};
 use sf_services::{
-    AlbumPage, ArtistPage, AuthEvent, CatalogService, EpisodePage, SearchKind, SearchResults, ServiceError, ShowPage,
+    AlbumPage, ArtistPage, AuthEvent, CatalogService, EpisodePage, SearchKind, SearchResults, ServiceError, ShowPage, UserPage,
 };
 
-use super::data::qobject::{AlbumData, ArtistData, EpisodeData, ShowData};
+use super::data::qobject::{AlbumData, ArtistData, EpisodeData, ShowData, UserData};
 use super::data::{PageData, error_text};
 use super::{Delivery, forward_events, json_str, map_to_json, model_ptr, with_model};
 use crate::context::ctx;
@@ -115,6 +115,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "openEpisode"]
         fn open_episode(self: Pin<&mut Catalog>, episode_id: &QString);
+        /// Профиль пользователя по id (владелец плейлиста, участник Jam).
+        #[qinvokable]
+        #[cxx_name = "openUser"]
+        fn open_user(self: Pin<&mut Catalog>, user_id: &QString);
         /// Любая ссылка open.spotify.com / spotify:… → нужная страница; false — не распознана.
         #[qinvokable]
         #[cxx_name = "openUri"]
@@ -130,6 +134,9 @@ pub mod qobject {
         /// EpisodeData
         #[qinvokable]
         fn episode(self: Pin<&mut Catalog>, episode_id: &QString) -> *mut QObject;
+        /// UserData
+        #[qinvokable]
+        fn user(self: Pin<&mut Catalog>, user_id: &QString) -> *mut QObject;
 
         #[qinvokable]
         fn search(self: Pin<&mut Catalog>, query: &QString, kind: &QString);
@@ -233,11 +240,21 @@ impl CatalogPage for EpisodeData {
     }
 }
 
+impl CatalogPage for UserData {
+    fn entries(catalog: &mut CatalogRust) -> &mut HashMap<String, Entry<Self>> {
+        &mut catalog.users
+    }
+    fn fetch(catalog: Arc<CatalogService>, id: String) -> Fetch<UserPage> {
+        Box::pin(async move { catalog.user(&id).await })
+    }
+}
+
 pub struct CatalogRust {
     albums: HashMap<String, Entry<AlbumData>>,
     artists: HashMap<String, Entry<ArtistData>>,
     shows: HashMap<String, Entry<ShowData>>,
     episodes: HashMap<String, Entry<EpisodeData>>,
+    users: HashMap<String, Entry<UserData>>,
     loads: u64,
     /// номер перехода: поздний ответ «трек → альбом» не уводит со страницы, открытой позже
     nav: u64,
@@ -268,6 +285,7 @@ impl Default for CatalogRust {
             artists: HashMap::new(),
             shows: HashMap::new(),
             episodes: HashMap::new(),
+            users: HashMap::new(),
             loads: 0,
             nav: 0,
             search_state: QString::from("idle"),
@@ -424,6 +442,12 @@ impl qobject::Catalog {
         }
     }
 
+    fn open_user(self: Pin<&mut Self>, user_id: &QString) {
+        if !user_id.is_empty() {
+            self.navigate("user", props(&[("userId", Value::from(user_id.to_string()))]));
+        }
+    }
+
     fn navigate(mut self: Pin<&mut Self>, page: &str, props: QVariantMap) {
         self.as_mut().rust_mut().nav += 1;
         self.open_requested(QString::from(page), props);
@@ -448,6 +472,10 @@ impl qobject::Catalog {
         if let Some(query) = sf_api::link::search_query(&uri) {
             self.as_mut().search_all(&QString::from(query.as_str()));
             self.navigate("search", props(&[("initialQuery", Value::from(query))]));
+            return true;
+        }
+        if let Some(user) = sf_api::link::user_id(&uri) {
+            self.open_user(&QString::from(user.as_str()));
             return true;
         }
         let (Some(kind), Some(id)) = (sf_api::util::uri_kind(&uri), sf_api::util::uri_id(&uri)) else { return false };
@@ -522,6 +550,10 @@ impl qobject::Catalog {
 
     fn episode(self: Pin<&mut Self>, episode_id: &QString) -> *mut cxx_qt::QObject {
         self.page::<EpisodeData>(episode_id.to_string())
+    }
+
+    fn user(self: Pin<&mut Self>, user_id: &QString) -> *mut cxx_qt::QObject {
+        self.page::<UserData>(user_id.to_string())
     }
 
     /// Объект страницы из кэша; загрузка — при первом обращении, после ошибки и после смены аккаунта.
@@ -600,6 +632,7 @@ impl qobject::Catalog {
         stale(&mut this.artists);
         stale(&mut this.shows);
         stale(&mut this.episodes);
+        stale(&mut this.users);
     }
 
     // --- поиск ---------------------------------------------------------------
@@ -708,6 +741,7 @@ impl qobject::Catalog {
             self.as_mut().retry_failed::<ArtistData>();
             self.as_mut().retry_failed::<ShowData>();
             self.as_mut().retry_failed::<EpisodeData>();
+            self.as_mut().retry_failed::<UserData>();
             if self.state == "error" && !self.query.is_empty() {
                 let (query, kind) = (QString::from(self.query.as_str()), QString::from(self.kind.name()));
                 self.search(&query, &kind);

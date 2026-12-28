@@ -5,13 +5,19 @@
 //! product_state — `{"product":"premium","catalogue":"premium","country":"IN",…}`.
 use std::time::{Duration, Instant};
 
+use md3_model::{PlaylistItem, UserInfo};
 use serde_json::Value;
 use sf_api::models::{Image, User};
+use sf_player::engine::session_reads::{Failure, image_url};
+
+use crate::catalog::UserPage;
 
 const PRODUCT_STATE_URL: &str = "https://spclient.wg.spotify.com/melody/v1/product_state";
 /// Сколько ждать атрибуты аккаунта после входа сессии.
 const ATTRIBUTE_WAIT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Публичных плейлистов на странице профиля.
+const PLAYLISTS: u32 = 200;
 
 /// Имя и аватар из user-profile-view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,6 +53,51 @@ pub async fn fetch(session: &sf_player::Session) -> User {
         }
     };
     user(&username, product, country, profile)
+}
+
+/// Страница любого пользователя: имя, аватар, подписчики и публичные плейлисты.
+pub async fn page(session: &sf_player::Session, user_id: &str) -> Result<UserPage, Failure> {
+    let path =
+        format!("/user-profile-view/v3/profile/{}?playlist_limit={PLAYLISTS}&artist_limit=0&episode_limit=0", encode(user_id));
+    let body = session.spclient().request(&reqwest::Method::GET, &path, None, None).await?;
+    let value = serde_json::from_slice(&body).map_err(|error| Failure::Retry(error.into()))?;
+    Ok(parse_page(user_id, &value))
+}
+
+fn parse_page(user_id: &str, value: &Value) -> UserPage {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+    let image = |value: &Value| image_url(&text(value, "image_url")).unwrap_or_default();
+    let name = Some(text(value, "name")).filter(|name| !name.is_empty()).unwrap_or_else(|| user_id.to_owned());
+    let playlists = value
+        .get("public_playlists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|playlist| {
+            // старые ссылки несут владельца: spotify:user:NAME:playlist:ID
+            let uri = sf_api::link::canonical_context_uri(&text(playlist, "uri"));
+            let playlist_id = uri.strip_prefix("spotify:playlist:")?.to_owned();
+            Some(PlaylistItem {
+                playlist_id,
+                title: text(playlist, "name"),
+                cover: image(playlist),
+                owner: text(playlist, "owner_name"),
+                public: true,
+                uri,
+                ..Default::default()
+            })
+        })
+        .collect();
+    UserPage {
+        info: UserInfo {
+            user_id: user_id.to_owned(),
+            uri: format!("spotify:user:{}", encode(user_id)),
+            name,
+            avatar: image(value),
+            followers: value.get("followers_count").and_then(Value::as_i64).unwrap_or(0),
+        },
+        playlists,
+    }
 }
 
 /// Тип аккаунта ("premium" | "free" | …) по токену из браузера — до запуска librespot, который на Free
@@ -121,6 +172,27 @@ mod tests {
         let plain = br#"{"uri":"spotify:user:31qn","name":"fatyzzz","is_current_user":true}"#;
         assert_eq!(parse_profile(plain), Profile { name: Some("fatyzzz".into()), image: None });
         assert_eq!(parse_profile(b"not json"), Profile::default());
+    }
+
+    #[test]
+    fn a_profile_page_lists_the_public_playlists() {
+        let value = serde_json::json!({
+            "uri": "spotify:user:alice", "name": "Alice", "image_url": "https://i.scdn.co/image/face", "followers_count": 12,
+            "public_playlists": [
+                {"uri": "spotify:playlist:p1", "name": "One", "image_url": "spotify:image:ab12", "owner_name": "Alice"},
+                {"uri": "spotify:user:alice:playlist:p2", "name": "Two", "image_url": "spotify:mosaic:x"},
+                {"uri": "spotify:album:a1", "name": "Not a playlist"}
+            ]
+        });
+        let page = parse_page("alice", &value);
+        assert_eq!((page.info.name.as_str(), page.info.followers), ("Alice", 12));
+        assert_eq!(page.info.avatar, "https://i.scdn.co/image/face");
+        let ids: Vec<&str> = page.playlists.iter().map(|playlist| playlist.playlist_id.as_str()).collect();
+        assert_eq!(ids, ["p1", "p2"]);
+        assert!(page.playlists[0].cover.ends_with("ab12"));
+        assert_eq!(page.playlists[1].cover, "");
+        // имени нет — подпись по id
+        assert_eq!(parse_page("bob", &serde_json::json!({})).info.name, "bob");
     }
 
     #[test]

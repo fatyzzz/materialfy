@@ -89,10 +89,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Label {
+                LinkLabel {
                     Layout.fillWidth: true
                     text: root.friend.name ?? ""
                     type: "titleSmall"
+                    linkEnabled: (root.friend.userUri ?? "") !== ""
+                    onClicked: Catalog.openUri(root.friend.userUri)
                 }
                 Icon {
                     visible: root.live

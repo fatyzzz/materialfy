@@ -1,4 +1,5 @@
-// AlbumData / ArtistData / ShowData / EpisodeData — данные страниц, которые возвращают Catalog.album/artist/show/episode(id).
+// AlbumData / ArtistData / ShowData / EpisodeData / UserData — данные страниц, которые возвращают
+// Catalog.album/artist/show/episode/user(id).
 // Создаются из Rust (make_unique) с CppOwnership и живут в кэше моста Catalog до конца процесса.
 use std::pin::Pin;
 
@@ -11,7 +12,7 @@ use cxx_qt_lib::QString;
 use serde::Serialize;
 use md3_model::{EpisodeItem, PlayContext, contexts};
 use sf_api::ApiError;
-use sf_services::{AlbumPage, ArtistPage, EpisodePage, ServiceError, ShowPage};
+use sf_services::{AlbumPage, ArtistPage, EpisodePage, ServiceError, ShowPage, UserPage};
 
 use super::{model_ptr, with_model};
 use crate::context::ctx;
@@ -89,6 +90,18 @@ pub mod qobject {
 
         #[qsignal]
         fn changed(self: Pin<&mut EpisodeData>);
+
+        #[qobject]
+        #[qproperty(QMap_QString_QVariant, info, READ, NOTIFY = changed)]
+        #[qproperty(bool, loading, READ, NOTIFY = changed)]
+        #[qproperty(QString, error_text, cxx_name = "errorText", READ, NOTIFY = changed)]
+        #[qproperty(*mut QObject, playlists, READ = playlists_ptr, CONSTANT)]
+        type UserData = super::UserDataRust;
+
+        fn playlists_ptr(self: &UserData) -> *mut QObject;
+
+        #[qsignal]
+        fn changed(self: Pin<&mut UserData>);
     }
 
     unsafe extern "C++" {
@@ -109,6 +122,10 @@ pub mod qobject {
         #[namespace = "rust::cxxqtlib1"]
         #[cxx_name = "make_unique"]
         fn episode_data_make_unique() -> UniquePtr<EpisodeData>;
+        #[doc(hidden)]
+        #[namespace = "rust::cxxqtlib1"]
+        #[cxx_name = "make_unique"]
+        fn user_data_make_unique() -> UniquePtr<UserData>;
     }
 
     impl cxx_qt::Threading for ShowData {}
@@ -155,6 +172,7 @@ page_data!(qobject::AlbumData, AlbumPage);
 page_data!(qobject::ArtistData, ArtistPage);
 page_data!(qobject::ShowData, ShowPage);
 page_data!(qobject::EpisodeData, EpisodePage);
+page_data!(qobject::UserData, UserPage);
 
 /// Текст ошибки загрузки страницы — по-русски.
 pub(crate) fn error_text(error: &ServiceError) -> String {
@@ -543,6 +561,70 @@ impl qobject::EpisodeData {
             m.as_mut().set_context(context(contexts::SHOW, &page.show.uri, &page.show.name, &page.show.cover));
             m.reset_rows(to_rows(&page.more));
         });
+        this.loading = false;
+        this.error_text = QString::default();
+        self.changed();
+    }
+
+    pub fn set_error(mut self: Pin<&mut Self>, text: &str) {
+        let mut this = self.as_mut().rust_mut();
+        this.loading = false;
+        this.error_text = QString::from(text);
+        self.changed();
+    }
+}
+
+pub struct UserDataRust {
+    info: QVariantMap,
+    loading: bool,
+    error_text: QString,
+    playlists: UniquePtr<DictListModel>,
+}
+
+impl Default for UserDataRust {
+    fn default() -> Self {
+        Self {
+            info: QVariantMap::default(),
+            loading: true,
+            error_text: QString::default(),
+            playlists: DictListModel::create(ModelKind::Playlist),
+        }
+    }
+}
+
+impl qobject::UserData {
+    pub fn create() -> UniquePtr<Self> {
+        let data = qobject::user_data_make_unique();
+        if !data.is_null() {
+            unsafe { crate::qt::set_cpp_ownership(<Self as Upcast<cxx_qt::QObject>>::upcast_ptr(data.as_mut_ptr()).cast_mut()) };
+        }
+        data
+    }
+
+    pub fn as_qobject_ptr(self: Pin<&mut Self>) -> *mut cxx_qt::QObject {
+        let this: *const Self = &*self;
+        unsafe { <Self as Upcast<cxx_qt::QObject>>::upcast_ptr(this).cast_mut() }
+    }
+
+    pub fn has_error(&self) -> bool {
+        !self.error_text.is_empty()
+    }
+
+    fn playlists_ptr(&self) -> *mut cxx_qt::QObject {
+        model_ptr(&self.playlists)
+    }
+
+    pub fn begin_loading(mut self: Pin<&mut Self>) {
+        let mut this = self.as_mut().rust_mut();
+        this.loading = true;
+        this.error_text = QString::default();
+        self.changed();
+    }
+
+    pub fn set_page(mut self: Pin<&mut Self>, page: UserPage) {
+        let mut this = self.as_mut().rust_mut();
+        this.info = to_map(&page.info);
+        with_model(&mut this.playlists, |m| m.reset_rows(to_rows(&page.playlists)));
         this.loading = false;
         this.error_text = QString::default();
         self.changed();

@@ -329,6 +329,7 @@ Window {
                             artist: Qt.resolvedUrl("app/pages/ArtistPage.qml"),
                             show: Qt.resolvedUrl("app/pages/ShowPage.qml"),
                             episode: Qt.resolvedUrl("app/pages/EpisodePage.qml"),
+                            user: Qt.resolvedUrl("app/pages/UserPage.qml"),
                             radio: Qt.resolvedUrl("app/pages/RadioPage.qml"),
                             releases: Qt.resolvedUrl("app/pages/ReleasesPage.qml"),
                             recents: Qt.resolvedUrl("app/pages/RecentsPage.qml"),

@@ -190,6 +190,17 @@ pub struct ArtistInfo {
     pub header_image: String,
 }
 
+/// UserData.info: профиль пользователя Spotify (владелец плейлиста, друг).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserInfo {
+    pub user_id: String,
+    pub uri: String,
+    pub name: String,
+    pub avatar: String,
+    pub followers: i64,
+}
+
 /// SHOW_KEYS: showId, uri, name, publisher, description, cover, coverLarge, totalEpisodes, saved, explicit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use md3_model::{
     AlbumInfo, AlbumItem, ArtistInfo, ArtistItem, EpisodeItem, PlaylistItem, SearchBest, SearchTotals, ShowItem, TrackDetails,
-    TrackItem,
+    TrackItem, UserInfo,
 };
 use sf_api::map;
 use sf_api::models::{self, Album, Artist, Track};
@@ -17,7 +17,7 @@ use sf_player::engine::session_reads;
 use tokio::sync::Semaphore;
 
 use crate::auth::AuthService;
-use crate::data::{album_overview, artist_overview, canvas, known, pathfinder, podcast_session, route};
+use crate::data::{album_overview, artist_overview, canvas, known, pathfinder, podcast_session, route, session_profile};
 use crate::{ServiceError, lock};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,6 +132,13 @@ pub struct EpisodePage {
     pub more: Vec<EpisodeItem>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserPage {
+    pub info: UserInfo,
+    /// публичные плейлисты
+    pub playlists: Vec<PlaylistItem>,
+}
+
 /// Кэш страниц каталога.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 const CACHE_KEPT: usize = 200;
@@ -146,6 +153,7 @@ enum Cached {
     Artist(ArtistPage),
     Show(ShowPage),
     Episode(EpisodePage),
+    User(UserPage),
     Track(TrackItem),
     /// ссылка на Canvas; None — у трека его нет
     Canvas(Option<String>),
@@ -756,6 +764,23 @@ impl CatalogService {
                 item
             })
             .collect())
+    }
+
+    /// Профиль пользователя — только через сессию librespot: Web API не отдаёт чужие плейлисты.
+    pub async fn user(&self, user_id: &str) -> Result<UserPage, ServiceError> {
+        let key = format!("user:{user_id}");
+        if let Some(Cached::User(page)) = self.cached(&key) {
+            return Ok(page);
+        }
+        let session = route::account_session(&self.auth.api(), &self.player)
+            .ok_or_else(|| ServiceError::Other(mf_i18n::t("Profiles open once playback on this computer is on")))?;
+        let page = match route::session_read(session_profile::page(&session, user_id)).await {
+            Some(Ok(page)) => page,
+            Some(Err(error)) => return Err(self.fail(error)),
+            None => return Err(ServiceError::Other(String::new())),
+        };
+        self.store(key, Cached::User(page.clone()));
+        Ok(page)
     }
 
     pub async fn episode(&self, episode_id: &str) -> Result<EpisodePage, ServiceError> {
