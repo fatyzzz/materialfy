@@ -1803,7 +1803,7 @@ Page {
                     disabled: model.isRestricted === true
                     onActivated: {
                         if (model.source === "zeroconf" && !model.isActive)
-                            Devices.activateReceiver(model.name)
+                            Devices.activateReceiver(model.id)
                         else
                             Devices.transfer(model.id)
                     }

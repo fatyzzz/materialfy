@@ -57,6 +57,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libegl1 libopengl0
       - run: python -m pip install PySide6==${QT_VERSION}
       - run: python tests/qml/shared_regression.py -v
+      - run: python tests/qml/device_list_regression.py
 
   meta:
     name: Version

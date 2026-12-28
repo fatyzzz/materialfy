@@ -41,7 +41,7 @@ Item {
         if (disabled && _here)
             return I18n.t("Premium required")
         if (_receiver)
-            return I18n.t("Online · tap to connect")
+            return I18n.t("{0} · on your network", info.label)
         if (_here)
             return _d.isActive && variant === "settings" ? I18n.t("This computer · playing") : I18n.t("This computer")
         const kind = info.label
@@ -78,7 +78,7 @@ Item {
             color: root.setup ? Theme.primaryContainer : Theme.surfaceContainerHighest
             Icon {
                 anchors.centerIn: parent
-                name: root._receiver ? "wifi_tethering" : root.setup ? (Theme.mobile ? "smartphone" : "computer") : info.icon
+                name: root.setup ? (Theme.mobile ? "smartphone" : "computer") : info.icon
                 size: 22
                 color: root.setup ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
             }

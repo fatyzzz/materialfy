@@ -1,6 +1,8 @@
 //! Нижний слой sf-player (исполнитель «engine»): librespot Engine, свой sink на fastframe-audio, EQ/лимитер,
 //! tap уровня, чтение через сессию, zeroconf, обложка в файл. Наружу — через PlayerHandle (верхний слой)
 //! и прямые вызовы session_reads/zeroconf/sink::output_devices из sf-services.
+/// колонки Google Cast: запуск Spotify на них и вход
+pub mod cast;
 pub mod cover;
 pub mod eq;
 pub mod fx;

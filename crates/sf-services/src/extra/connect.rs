@@ -37,7 +37,7 @@ pub fn receiver_item(receiver: &Receiver) -> DeviceItem {
     DeviceItem {
         id: receiver_row_id(receiver),
         name: receiver.name.clone(),
-        kind: "speaker".into(),
+        kind: if receiver.kind.is_empty() { "speaker".into() } else { receiver.kind.clone() },
         volume: -1,
         source: SOURCE_ZEROCONF.into(),
         ..Default::default()
@@ -86,6 +86,8 @@ pub fn merge(
         }
     }
     name_devices(&mut devices, receivers);
+    // колонка объявляет себя и в Connect, и в Cast — предлагаем один раз, через Connect
+    let twice = |r: &Receiver| r.cast && receivers.iter().any(|o| !o.cast && o.address == r.address && o.name == r.name);
     let mut seen = HashSet::new();
     devices.retain(|d| d.id.is_empty() || seen.insert(d.id.clone()));
     for d in &mut devices {
@@ -93,7 +95,7 @@ pub fn merge(
     }
     // стабильная сортировка: активное, этот ПК, остальные
     devices.sort_by_key(|d| (!d.is_active, !d.is_this_computer));
-    devices.extend(receivers.iter().filter(|r| !receiver_is_listed(r, api)).map(receiver_item).filter(|r| {
+    devices.extend(receivers.iter().filter(|r| !receiver_is_listed(r, api) && !twice(r)).map(receiver_item).filter(|r| {
         let fresh = !seen.contains(&r.id);
         seen.insert(r.id.clone());
         fresh
@@ -118,7 +120,19 @@ mod tests {
             address: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 80,
             path: "/zc".into(),
+            kind: String::new(),
+            cast: false,
         }
+    }
+
+    #[test]
+    fn a_receiver_keeps_its_kind_and_is_not_offered_again_over_cast() {
+        let tv = Receiver { kind: "tv".into(), ..receiver("Sala", Some("tv")) };
+        let same = Receiver { cast: true, kind: "castaudio".into(), ..receiver("Sala", Some("cast")) };
+        let group = Receiver { cast: true, kind: "castaudio".into(), ..receiver("Casa toda", Some("group")) };
+        let list = merge(&[], &[tv, same, group], None, "");
+        let rows: Vec<_> = list.iter().map(|d| (d.name.as_str(), d.kind.as_str())).collect();
+        assert_eq!(rows, [("Sala", "tv"), ("Casa toda", "castaudio")]);
     }
 
     #[test]

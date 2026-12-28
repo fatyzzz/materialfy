@@ -129,6 +129,7 @@ T.Popup {
                     id: body
                     width: flick.width
                     touch: true
+                    live: root.opened
                     onCloseRequested: root.close()
                 }
             }

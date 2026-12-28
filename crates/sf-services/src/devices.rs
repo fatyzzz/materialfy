@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use md3_model::DeviceItem;
 use sf_api::Operation;
+use sf_player::engine::cast;
 use sf_player::engine::zeroconf::{self, Receiver};
 use sf_player::{PlayerEvent, PlayerHandle};
 use tokio::runtime::Handle;
@@ -26,6 +27,8 @@ pub const DEVICES_FRESH: Duration = Duration::from_secs(12);
 pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(3);
 /// Ждём, пока активированный приёмник появится в Spotify Connect.
 pub const RECEIVER_WAIT: Duration = Duration::from_secs(20);
+/// Приёмник, не ответивший дольше, пропадает из списка (один короткий поиск может его и пропустить).
+const RECEIVER_KEPT: Duration = Duration::from_secs(30);
 const RECEIVER_POLL: Duration = Duration::from_secs(2);
 /// Громкость при перетягивании уходит не чаще.
 const VOLUME_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -58,10 +61,13 @@ pub enum DevicesEvent {
 #[derive(Default)]
 struct State {
     api: Vec<DeviceItem>,
-    receivers: Vec<Receiver>,
+    /// приёмник и когда он последний раз ответил
+    receivers: Vec<(Receiver, Instant)>,
     fetched_at: Option<Instant>,
     api_in_flight: bool,
     discover_in_flight: bool,
+    /// идёт фоновый повтор поиска (открытое меню) — без индикатора загрузки
+    discover_quiet: bool,
     error_text: String,
     /// цель последнего transfer
     transfer_target: String,
@@ -72,6 +78,24 @@ struct State {
     volume_seq: HashMap<String, u64>,
     /// поколение входа: ответы до выхода не принимаются
     account_generation: u64,
+}
+
+impl State {
+    /// Что запросить: (список аккаунта, поиск в сети). Свежесть списка на поиск не влияет: её продлевает каждый
+    /// пуш кластера, и во время игры приёмники не искались бы вовсе.
+    fn plan(&self) -> (bool, bool) {
+        let fresh = self.fetched_at.is_some_and(|at| at.elapsed() < DEVICES_FRESH);
+        (!fresh && !self.api_in_flight, !self.discover_in_flight)
+    }
+
+    fn receiver_found(&mut self, receiver: Receiver) {
+        let id = connect::receiver_row_id(&receiver);
+        let now = Instant::now();
+        match self.receivers.iter_mut().find(|(r, _)| connect::receiver_row_id(r) == id) {
+            Some(known) => *known = (receiver, now),
+            None => self.receivers.push((receiver, now)),
+        }
+    }
 }
 
 pub struct DevicesService {
@@ -110,11 +134,10 @@ impl DevicesService {
         }
         let (fetch_api, discover, generation) = {
             let mut st = lock(&self.state);
-            let fresh = st.fetched_at.is_some_and(|at| at.elapsed() < DEVICES_FRESH);
-            let fetch_api = !fresh && !st.api_in_flight;
-            let discover = !fresh && !st.discover_in_flight;
+            let (fetch_api, discover) = st.plan();
             st.api_in_flight |= fetch_api;
             st.discover_in_flight |= discover;
+            st.discover_quiet = false;
             (fetch_api, discover, st.account_generation)
         };
         self.recompute();
@@ -143,42 +166,61 @@ impl DevicesService {
             });
         }
         if discover {
-            self.rt.spawn(async move {
-                let found = tokio::task::spawn_blocking(|| {
-                    zeroconf::discover(DISCOVER_TIMEOUT).and_then(zeroconf::resolve_receivers)
-                })
-                .await;
-                let receivers = match found {
-                    Ok(Ok(receivers)) => Some(receivers),
-                    Ok(Err(e)) => {
-                        tracing::debug!("no receivers found on the network: {e:#}");
-                        None
-                    }
-                    Err(e) => {
-                        tracing::warn!("receiver discovery failed: {e}");
-                        None
-                    }
-                };
+            self.discover(generation);
+        }
+    }
+
+    /// Повторить поиск приёмников, пока меню открыто: без индикатора и без запроса списка (его ведут пуши).
+    pub fn rescan(&self) {
+        if !self.auth.is_signed_in() {
+            return;
+        }
+        let generation = {
+            let mut st = lock(&self.state);
+            if st.discover_in_flight {
+                return;
+            }
+            st.discover_in_flight = true;
+            st.discover_quiet = true;
+            st.account_generation
+        };
+        self.discover(generation);
+    }
+
+    /// Поиск в локальной сети; каждый приёмник появляется в списке сразу, как ответил.
+    fn discover(&self, generation: u64) {
+        let Some(me) = self.me.upgrade() else { return };
+        self.rt.spawn_blocking(move || {
+            let result = zeroconf::discover(DISCOVER_TIMEOUT, |receiver| {
                 {
                     let mut st = lock(&me.state);
                     if st.account_generation != generation {
                         return;
                     }
-                    st.discover_in_flight = false;
-                    if let Some(receivers) = receivers {
-                        st.receivers = receivers;
-                    }
+                    st.receiver_found(receiver);
                 }
                 me.recompute();
             });
-        }
+            if let Err(e) = result {
+                tracing::debug!("receiver discovery failed: {e:#}");
+            }
+            {
+                let mut st = lock(&me.state);
+                if st.account_generation != generation {
+                    return;
+                }
+                st.discover_in_flight = false;
+                st.receivers.retain(|(_, seen)| seen.elapsed() < RECEIVER_KEPT);
+            }
+            me.recompute();
+        });
     }
 
     /// Перенести воспроизведение на устройство (id этого ПК → transfer_here).
     pub fn transfer(&self, device_id: String, play: bool) {
         let row = self.snapshot().devices.iter().find(|d| d.id == device_id).cloned();
         if let Some(row) = row.filter(|d| d.source == SOURCE_ZEROCONF) {
-            self.activate_receiver(row.name);
+            self.activate_receiver(row.id);
             return;
         }
         {
@@ -255,10 +297,11 @@ impl DevicesService {
         });
     }
 
-    /// Подключить приёмник из локальной сети по имени (zeroconf addUser), затем перенести.
-    pub fn activate_receiver(&self, name: String) {
-        let receiver = lock(&self.state).receivers.iter().find(|r| r.name == name).cloned();
+    /// Подключить приёмник из локальной сети по id строки (zeroconf addUser или Cast), затем перенести.
+    pub fn activate_receiver(&self, id: String) {
+        let receiver = lock(&self.state).receivers.iter().map(|(r, _)| r).find(|r| connect::receiver_row_id(r) == id).cloned();
         let Some(receiver) = receiver else {
+            let name = self.snapshot().devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id);
             self.notice(mf_i18n::tf("“{0}” is no longer visible on the network", &[&name]));
             return;
         };
@@ -288,7 +331,7 @@ impl DevicesService {
         self.recompute();
         let Some(me) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
-            let result = me.activate(receiver.clone(), credentials, generation).await;
+            let result = me.activate(receiver.clone(), session, credentials, generation).await;
             {
                 let mut st = lock(&me.state);
                 if st.account_generation != generation {
@@ -308,8 +351,13 @@ impl DevicesService {
     }
 
     /// Имя этого устройства по умолчанию: «Materialfy · <имя ПК>».
+    /// HOSTNAME в Linux обычно не экспортируется — тогда имя берём у ядра.
     pub fn default_device_name() -> String {
-        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+        let host = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname"))
+            .unwrap_or_default();
+        let host = host.trim();
         if host.is_empty() { "Materialfy".to_owned() } else { format!("Materialfy · {host}") }
     }
 
@@ -367,12 +415,26 @@ impl DevicesService {
     }
 
     /// addUser на приёмнике, затем ждём, пока Spotify покажет его в списке устройств; Ok — id устройства.
-    async fn activate(&self, receiver: Receiver, credentials: zeroconf::Credentials, generation: u64) -> Result<String, String> {
+    async fn activate(
+        &self,
+        receiver: Receiver,
+        session: sf_player::Session,
+        credentials: zeroconf::Credentials,
+        generation: u64,
+    ) -> Result<String, String> {
         let name = receiver.name.clone();
         let our_name = CLIENT_NAME.to_owned();
         let handed = tokio::task::spawn_blocking({
             let receiver = receiver.clone();
-            move || -> Result<zeroconf::Info, String> {
+            let rt = self.rt.clone();
+            move || -> Result<String, String> {
+                if receiver.cast {
+                    return cast::start(receiver.address, receiver.port, &receiver.name, |client, device| {
+                        rt.block_on(cast::device_token(&session, client, device))
+                    })
+                    .map(|()| cast::device_id(&receiver.name))
+                    .map_err(|e| format!("{e:#}"));
+                }
                 // адреса приёмников — локальная сеть: мимо прокси
                 let http = reqwest::blocking::Client::builder()
                     .no_proxy()
@@ -381,7 +443,7 @@ impl DevicesService {
                     .map_err(|e| e.to_string())?;
                 let info = zeroconf::get_info(&http, &receiver).map_err(|e| format!("{e:#}"))?;
                 zeroconf::add_user(&http, &receiver, &info, &credentials, &our_name).map_err(|e| format!("{e:#}"))?;
-                Ok(info)
+                Ok(info.device_id)
             }
         })
         .await
@@ -389,8 +451,7 @@ impl DevicesService {
         .and_then(|r| r)
         .map_err(|e| mf_i18n::tf("Couldn’t connect “{0}”: {1}", &[&name, &e]))?;
         let wanted_id = receiver.device_id.clone().filter(|id| !id.is_empty()).or_else(|| {
-            let id = handed.device_id.clone();
-            (!id.is_empty()).then_some(id)
+            (!handed.is_empty()).then_some(handed)
         });
         let deadline = Instant::now() + RECEIVER_WAIT;
         loop {
@@ -439,7 +500,8 @@ impl DevicesService {
             name: this_name.clone(),
             volume: if p.is_local { (p.volume * 100.0).round() as i32 } else { -1 },
         });
-        let mut devices = connect::merge(&st.api, &st.receivers, this.as_ref(), &active_id);
+        let receivers: Vec<Receiver> = st.receivers.iter().map(|(r, _)| r.clone()).collect();
+        let mut devices = connect::merge(&st.api, &receivers, this.as_ref(), &active_id);
         for d in &mut devices {
             if d.is_this_computer && p.is_local {
                 d.volume = (p.volume * 100.0).round() as i32;
@@ -457,7 +519,7 @@ impl DevicesService {
         let next = DevicesSnapshot {
             devices: Arc::new(devices),
             active,
-            loading: st.api_in_flight || st.discover_in_flight,
+            loading: st.api_in_flight || (st.discover_in_flight && !st.discover_quiet),
             transferring_to,
             error_text: st.error_text.clone(),
             this_device_id: this_id,
@@ -527,5 +589,41 @@ async fn listen(weak: Weak<DevicesService>) {
                 Err(broadcast::error::RecvError::Closed) => break,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receiver(name: &str, id: &str) -> Receiver {
+        Receiver {
+            name: name.into(),
+            device_id: Some(id.into()),
+            address: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 80,
+            path: "/".into(),
+            kind: "tv".into(),
+            cast: false,
+        }
+    }
+
+    #[test]
+    fn a_fresh_account_list_does_not_skip_the_network_search() {
+        let mut st = State { fetched_at: Some(Instant::now()), ..State::default() };
+        assert_eq!(st.plan(), (false, true));
+        st.discover_in_flight = true;
+        assert_eq!(st.plan(), (false, false));
+        assert_eq!(State::default().plan(), (true, true));
+    }
+
+    #[test]
+    fn a_receiver_that_answers_again_updates_its_row() {
+        let mut st = State::default();
+        st.receiver_found(receiver("Sala", "one"));
+        st.receiver_found(receiver("Quarto", "two"));
+        st.receiver_found(receiver("Sala nova", "one"));
+        let names: Vec<_> = st.receivers.iter().map(|(r, _)| r.name.as_str()).collect();
+        assert_eq!(names, ["Sala nova", "Quarto"]);
     }
 }

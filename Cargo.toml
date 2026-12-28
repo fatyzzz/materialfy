@@ -69,6 +69,10 @@ md-5 = "0.10.6"
 aes = "0.8.4"
 ecb = { version = "0.1.2", features = ["alloc"] }
 ctr = "0.9"
+# TLS и проверка подлинности колонок Google Cast; уже в дереве через reqwest
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
 pbkdf2 = "0.12"
 base64 = "0.22.1"
 hex = "0.4.3"

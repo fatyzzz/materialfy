@@ -20,6 +20,7 @@ SmoothFlickable {
     DeviceList {
         id: body
         width: root.width
+        live: root.shown
         onCloseRequested: Settings.rightPanelOpen = false
     }
 }
