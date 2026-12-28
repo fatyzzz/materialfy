@@ -1,0 +1,11 @@
+[target.armv7-unknown-linux-gnueabi]
+linker = "scripts/cc-webos.sh"
+# softfp: uses the chip's VFP/NEON without changing the ABI; without this floating point is emulated.
+# linux_raw: webOS 4's glibc has no getrandom() and the app can't see /dev/urandom.
+rustflags = ["-C", "target-feature=+neon,+vfp3,-soft-float", "--cfg", 'getrandom_backend="linux_raw"', "-L", "native=target/webos-static"]
+
+[env]
+CC_armv7_unknown_linux_gnueabi = { value = "scripts/cc-webos.sh", relative = true }
+# the Canvas decoder is C++ and needs -O3; this -march is what every LG chip running webOS understands
+CXX_armv7_unknown_linux_gnueabi = { value = "scripts/cc-webos.sh", relative = true }
+CXXFLAGS_armv7_unknown_linux_gnueabi = "-O3 -march=armv7-a -mtune=cortex-a53 -mfpu=neon -mfloat-abi=softfp"
