@@ -14,21 +14,26 @@ Rectangle {
     signal activated(string name)
     signal reselected(string name)
 
+    // Колонка слева вместо полосы снизу (телефон боком, планшет)
+    property bool rail: false
     readonly property real barHeight: Math.max(80, 56 + Theme.type.labelMedium.line * (Theme.fontScale > 1 ? 2 : 1))
+    implicitWidth: 88 + Theme.safeLeft
     implicitHeight: barHeight + Theme.safeBottom
     color: Theme.surfaceContainer
 
     // клики сквозь панель не проходят
     MouseArea { anchors.fill: parent; onWheel: wheel => wheel.accepted = true }
 
-    RowLayout {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: root.barHeight
-        anchors.leftMargin: 8
-        anchors.rightMargin: 8
-        spacing: 8
+    GridLayout {
+        // колонка — по центру высоты: так до неё достаёт большой палец
+        readonly property real railHeight: root.height - Theme.safeTop - Theme.safeBottom
+        x: root.rail ? Theme.safeLeft : 8
+        y: root.rail ? Theme.safeTop + (railHeight - height) / 2 : 0
+        width: root.width - x - (root.rail ? 0 : 8)
+        height: root.rail ? Math.min(railHeight, root.items.length * root.barHeight) : root.barHeight
+        columns: root.rail ? 1 : Math.max(1, root.items.length)
+        rowSpacing: 0
+        columnSpacing: 8
 
         Repeater {
             model: root.items

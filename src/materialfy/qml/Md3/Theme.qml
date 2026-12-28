@@ -48,6 +48,8 @@ Item {
     property bool mobile: false
     property real safeTop: 0
     property real safeBottom: 0
+    property real safeLeft: 0
+    property real safeRight: 0
     // Цвет схемы, когда ничего не играет
     readonly property color defaultSeed: "#8C6DFF"   // Ultraviolet, BRAND_SEED в bridges/theme.rs
     // Новая схема применена: instant — мгновенно под шторкой, иначе — началась плавная анимация.
