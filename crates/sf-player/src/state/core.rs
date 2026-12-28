@@ -46,6 +46,8 @@ const LOCAL_EXPECT_HOLD: Duration = Duration::from_secs(45);
 const PRELOAD_AFTER_MS: u32 = 3_000;
 /// Опросы без устройства, после которых удалённое устройство считается пропавшим.
 const LOST_AFTER_POLLS: u8 = 2;
+/// Столько ждём, пока наше переключение shuffle дойдёт до устройства.
+const SHUFFLE_SETTLE: Duration = Duration::from_secs(5);
 /// Smart Shuffle: /context-resolve с этой линзой отдаёт плейлист вместе с рекомендациями Spotify
 /// (заголовком линза в context-resolve не работает, только параметром).
 const SMART_LENS: &str = "?spotify-apply-lenses=enhance";
@@ -1051,11 +1053,6 @@ impl Core {
         }
         let track_changed = state.track != self.local.track || state.track_sequence != self.local.track_sequence;
         let reconnected = state.connected && !self.local.connected;
-        if state.shuffle != self.local.shuffle && self.shuffle_set_at.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
-        {
-            // смена shuffle другим клиентом
-            self.shuffle_wanted = state.shuffle;
-        }
         if state.playback != self.local.playback {
             self.optimistic_playing = None;
         }
@@ -1376,6 +1373,7 @@ impl Core {
             self.remote_recheck_at,
             self.queue_recheck_at,
             self.volume_settle.map(|(_, at)| at + VOLUME_SETTLE),
+            self.shuffle_set_at.map(|at| at + SHUFFLE_SETTLE).filter(|at| *at > Instant::now()),
             self.transfer.as_ref().map(|transfer| transfer.at + TRANSFER_TIMEOUT),
             self.session_dirty.then_some(self.last_session_save + SESSION_SAVE_DELAY),
         ]
@@ -1401,6 +1399,7 @@ impl Core {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
+        self.adopt_shuffle();
         // движок вот-вот поднимется: состояние скоро придёт из кластера сессии, а не из Web API
         let engine_coming = !self.local_ready
             && (self.local_coming() || matches!(self.local_playback, LocalPlayback::Connecting));
@@ -2242,6 +2241,8 @@ impl Core {
             self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
         }
         let shuffle = shuffle_first || self.shuffle_wanted;
+        // запуск несёт наш режим: пока он не дошёл, прежнее состояние — не чужая смена
+        self.shuffle_set_at = Some(Instant::now());
         if request.offset_uri.is_none()
             && request.offset_position.is_none()
             && request.uris.is_empty()
@@ -2760,6 +2761,23 @@ impl Core {
         }
     }
 
+    /// Режим играющего устройства важнее нашего: сравнивается само состояние, а не его смена, иначе
+    /// переключение на телефоне сразу после нашего терялось бы навсегда.
+    pub(crate) fn adopt_shuffle(&mut self) {
+        if self.shuffle_set_at.is_some_and(|at| at.elapsed() <= SHUFFLE_SETTLE) {
+            return;
+        }
+        let playing = match self.target() {
+            Target::Local if self.local.connected && self.local.is_active() => Some(self.local.shuffle),
+            Target::Local => None,
+            Target::Remote(_) => self.remote_fresh().filter(|remote| remote.state.item.is_some()).map(|remote| remote.state.shuffle),
+        };
+        if let Some(shuffle) = playing.filter(|shuffle| *shuffle != self.shuffle_wanted) {
+            self.shuffle_wanted = shuffle;
+            self.session_dirty = true;
+        }
+    }
+
     pub fn set_shuffle(&mut self, shuffle: bool) {
         let was_smart = self.smart_shuffle();
         if !shuffle {
@@ -3120,7 +3138,6 @@ impl Core {
             self.lost = None;
         }
         let previous_uri = self.remote.as_ref().and_then(|remote| remote.state.item.as_ref().map(|item| item.uri.clone()));
-        let previous_shuffle = self.remote.as_ref().map(|remote| remote.state.shuffle);
         // трек без данных (сессия не ответила) — из уже известного: очередь или прошлый опрос его знают
         let state = state.map(|mut state| {
             if let Some(item) = state.item.as_mut()
@@ -3136,13 +3153,7 @@ impl Core {
             state
         });
         self.remote = state.map(|state| RemoteSnapshot { state, received_at: Instant::now() });
-        if let (Some(previous), Some(current)) = (previous_shuffle, self.remote.as_ref().map(|remote| remote.state.shuffle))
-            && previous != current
-            && self.shuffle_set_at.is_none_or(|at| at.elapsed() > Duration::from_secs(5))
-        {
-            // смена shuffle с другого устройства
-            self.shuffle_wanted = current;
-        }
+        self.adopt_shuffle();
         if let Some(device) = self.remote.as_ref().and_then(|remote| remote.state.device.clone())
             && let Some(id) = device.id.clone()
         {
@@ -3390,6 +3401,7 @@ pub fn local_load(request: &PlayRequest, shuffle: bool) -> LoadSpec {
             context_uri: Some(request.uris[0].clone()),
             position_ms: request.position_ms,
             play: true,
+            shuffle: shuffle.then_some(true),
             ..LoadSpec::default()
         };
     }

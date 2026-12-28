@@ -527,6 +527,7 @@ impl Engine {
         .await
         // без «connect»/«dns»/«premium»: friendly_connect_error ищет их в тексте ошибки
         .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
+        tokio::spawn(follow_published_modes(spirc.playback_state(), Arc::clone(&state), Arc::clone(&notify)));
 
         {
             let mut current = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -812,6 +813,37 @@ fn same_row_uid(
         && spec.offset_uri.as_deref() == Some(state.track.uri.as_str())
         && !state.track.uid.is_empty())
     .then(|| state.track.uid.clone())
+}
+
+/// Keeps shuffle and repeat equal to what Spotify was told, so this app and
+/// the official ones always show the same modes.
+async fn follow_published_modes(
+    mut published: tokio::sync::watch::Receiver<Option<Arc<librespot_protocol::player::PlayerState>>>,
+    state: Arc<Mutex<LocalState>>,
+    notify: Notify,
+) {
+    while published.changed().await.is_ok() {
+        let Some(player) = published.borrow_and_update().clone() else { continue };
+        let mut current = state.lock().unwrap_or_else(|p| p.into_inner());
+        if published_modes(&mut current, &player) {
+            notify(EngineEvent::State(current.clone()));
+        }
+    }
+}
+
+fn published_modes(state: &mut LocalState, player: &librespot_protocol::player::PlayerState) -> bool {
+    let options = &player.options;
+    let repeat = if options.repeating_track {
+        RepeatMode::Track
+    } else if options.repeating_context {
+        RepeatMode::Context
+    } else {
+        RepeatMode::Off
+    };
+    let changed = state.shuffle != options.shuffling_context || state.repeat != repeat;
+    state.shuffle = options.shuffling_context;
+    state.repeat = repeat;
+    changed
 }
 
 fn command_interrupts_audio(state: &LocalState, command: &PlayerCommand) -> bool {
@@ -1126,17 +1158,9 @@ fn apply_event(state: &mut LocalState, event: PlayerEvent) -> bool {
         PlayerEvent::SessionClientChanged { client_name, .. } => {
             set(&mut state.active_client, client_name)
         }
-        PlayerEvent::ShuffleChanged { shuffle } => set(&mut state.shuffle, shuffle),
-        PlayerEvent::RepeatChanged { context, track } => {
-            let mode = if track {
-                RepeatMode::Track
-            } else if context {
-                RepeatMode::Context
-            } else {
-                RepeatMode::Off
-            };
-            set(&mut state.repeat, mode)
-        }
+        // Shuffle and repeat come from [`published_modes`]: these events are
+        // not sent when a load or another client's play command sets them.
+        PlayerEvent::ShuffleChanged { .. } | PlayerEvent::RepeatChanged { .. } => false,
         PlayerEvent::Preloading { .. }
         | PlayerEvent::TimeToPreloadNextTrack { .. }
         | PlayerEvent::EndOfTrack { .. }
@@ -1337,6 +1361,22 @@ mod tests {
         assert_eq!(same_row_uid(&state, &spec), None);
         spec.context_uri = Some("spotify:playlist:q?spotify-apply-lenses=enhance".into());
         assert_eq!(same_row_uid(&state, &spec), None);
+    }
+
+    #[test]
+    fn modes_follow_what_spotify_was_told() {
+        let mut state = LocalState::default();
+        let mut player = librespot_protocol::player::PlayerState::new();
+        let options = player.options.mut_or_insert_default();
+        options.shuffling_context = true;
+        options.repeating_context = true;
+        assert!(published_modes(&mut state, &player));
+        assert!(state.shuffle);
+        assert_eq!(state.repeat, RepeatMode::Context);
+        assert!(!published_modes(&mut state, &player));
+        player.options.mut_or_insert_default().repeating_track = true;
+        assert!(published_modes(&mut state, &player));
+        assert_eq!(state.repeat, RepeatMode::Track);
     }
 
     #[test]
