@@ -1,0 +1,25 @@
+[package]
+name = "mf-align"
+description = "Время слов для построчных текстов: акустическая модель слушает строку и размечает слова"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# запуск самой модели (ONNX, чистый Rust); без неё остаются выравнивание и обмен разметкой
+model = ["dep:rten", "dep:rten-tensor"]
+
+[dependencies]
+mf-lyrics.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+unicode-normalization.workspace = true
+rten = { version = "0.28", optional = true }
+rten-tensor = { version = "0.28", optional = true }
+
+[[example]]
+name = "align"
+required-features = ["model"]
