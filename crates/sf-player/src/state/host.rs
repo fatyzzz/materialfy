@@ -372,14 +372,10 @@ impl EngineHost {
         let soloist = match SoloistEngine::start(soloist_cfg, notify, bridge).await {
             Ok(soloist) => soloist,
             Err(error) => {
-                tracing::warn!("Spotify Soloist didn't start: {error}");
+                let text = error.to_string();
+                tracing::warn!("Spotify Soloist didn't start: {text}");
                 if generation == self.current_generation() {
-                    let state = if error.to_lowercase().contains("expired") {
-                        SoloistState::Expired
-                    } else {
-                        SoloistState::Failed(error.clone())
-                    };
-                    self.set_soloist_status(state);
+                    self.set_soloist_status(error.into_state());
                     // Keep the observer session alive so library/playlists/remote still work!
                     let _ = self.tx.send(Msg::Local(LocalMsg::Unavailable));
                 }
@@ -390,7 +386,7 @@ impl EngineHost {
                 if observer_link.is_some() {
                     return Ok(EngineStarted { device_id: fallback_id, reusable });
                 }
-                return Err(error);
+                return Err(text);
             }
         };
 

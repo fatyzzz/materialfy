@@ -1123,7 +1123,9 @@ impl Core {
                         // и новая сессия без ключа: так Spotify обходится с аккаунтами, заведёнными с 2024–2025
                         // (librespot#1649), — переподключение не поможет, говорим как есть
                         self.audio_key_refused = true;
-                        self.notice(mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT));
+                        self.notice(mf_i18n::t(key_refused_for_account_key(
+                            crate::engine::soloist::supported_on_platform(),
+                        )));
                     } else {
                         self.notice(mf_i18n::t("Spotify audio dropped out. Reconnecting playback…"));
                     }
@@ -3471,7 +3473,19 @@ fn error_is_no_device(error: Option<&str>) -> bool {
 /// Ошибка движка (LocalState.error — непереведённый английский, его сравнивает ядро) → текст интерфейса.
 /// Ключ не выдан и новой сессии.
 pub(crate) const KEY_REFUSED_FOR_ACCOUNT: &str =
+    "Spotify doesn't give this account the keys to play on this computer. Pick another device to play on";
+
+/// Variant shown on desktop platforms where Spotify Soloist is available.
+pub(crate) const KEY_REFUSED_FOR_ACCOUNT_WITH_SOLOIST: &str =
     "Spotify doesn't give this account the keys to play on this computer. Switch to Spotify Soloist in Playback settings or pick another device";
+
+pub(crate) fn key_refused_for_account_key(soloist_supported: bool) -> &'static str {
+    if soloist_supported {
+        KEY_REFUSED_FOR_ACCOUNT_WITH_SOLOIST
+    } else {
+        KEY_REFUSED_FOR_ACCOUNT
+    }
+}
 
 pub(crate) fn engine_error_text(error: &str) -> String {
     use crate::engine::{player, sink};

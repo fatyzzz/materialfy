@@ -22,7 +22,7 @@ use md3_model::{DeviceItem, PlayContext, QueueRow, TrackItem};
 use tokio::sync::{broadcast, watch};
 
 pub use engine::sink::output_devices;
-pub use engine::soloist::{SoloistConfig, SoloistEngine, SoloistState};
+pub use engine::soloist::{SoloistConfig, SoloistEngine, SoloistStartError, SoloistState};
 pub use engine::{EngineConfig, LoadSpec, LocalState, RepeatMode, Rootlist, RootlistEntry};
 pub use handle::PlayerHandle;
 pub use local_files::{FileConfig, FilePlayer, FileSnapshot};

@@ -144,6 +144,7 @@ pub fn engine_config_with_soloist(
                 normalisation,
                 initial_volume,
                 api_key,
+                proxy: proxy.clone(),
             }),
             _ => None,
         }

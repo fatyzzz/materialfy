@@ -173,14 +173,18 @@ const ENGINE_KEYS: [SettingKey; 7] = [
     SettingKey::AudioCacheMb,
 ];
 
-/// Отпечаток адреса прокси движка (с логином): заметить смену, не храня пароль в открытом виде.
-fn proxy_fingerprint(proxy: &ProxyConfig) -> Option<u64> {
+/// Отпечаток политики и адреса прокси движка (с логином): заметить смену, не храня пароль в открытом виде.
+fn proxy_fingerprint(proxy: &ProxyConfig) -> u64 {
     use std::hash::{Hash, Hasher};
-    proxy.librespot_url().map(|url| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(proxy).hash(&mut hasher);
+    if let Some(url) = proxy.proxy_url() {
         url.as_str().hash(&mut hasher);
-        hasher.finish()
-    })
+    }
+    if let ProxyConfig::Invalid(err) = proxy {
+        err.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Чем запущенный движок отличается от настроек (без tap/eq/громкости/autoplay).
@@ -194,7 +198,7 @@ struct EngineKey {
     audio_cache_dir: Option<PathBuf>,
     audio_cache_limit: Option<u64>,
     /// отпечаток адреса прокси движка: в адресе может быть пароль, а ключ попадает в отладочный вывод
-    proxy: Option<u64>,
+    proxy: u64,
     observer_only: bool,
     soloist_binary: Option<PathBuf>,
     soloist_has_key: bool,
@@ -395,6 +399,7 @@ impl AuthService {
     ) -> Arc<Self> {
         let personal = settings.get_str(SettingKey::WebClientId).trim().to_owned();
         let soloist_supported = sf_player::engine::soloist::supported_on_platform();
+        let want_soloist = soloist_supported && settings.get_str(SettingKey::PlaybackBackend) == "soloist";
         let soloist_binary = if soloist_supported {
             sf_player::engine::soloist::resolve_binary(
                 &settings.get_str(SettingKey::SoloistPath),
@@ -403,10 +408,8 @@ impl AuthService {
         } else {
             None
         };
-        let soloist_version = soloist_binary
-            .as_deref()
-            .and_then(sf_player::engine::soloist::probe_version)
-            .unwrap_or_default();
+        // Never spawn `soloist --version` synchronously on startup (and never probe when librespot is selected).
+        let soloist_version = String::new();
         let soloist_device_name = {
             let name = settings.get_str(SettingKey::DeviceName);
             if name.trim().is_empty() { crate::devices::DevicesService::default_device_name() } else { name }
@@ -419,7 +422,7 @@ impl AuthService {
             "notInstalled"
         } else if !soloist_stored_key {
             "needsApiKey"
-        } else if settings.get_str(SettingKey::PlaybackBackend) == "soloist" {
+        } else if want_soloist {
             "starting"
         } else {
             "stopped"
@@ -480,6 +483,11 @@ impl AuthService {
             me: me.clone(),
         });
         service.spawn_watchers();
+        if want_soloist
+            && let Some(binary) = lock(&service.inner).soloist_binary.clone()
+        {
+            service.probe_soloist_version_async(binary);
+        }
         service
     }
 
@@ -1346,6 +1354,14 @@ impl AuthService {
     }
 
     fn connect_soloist_only(&self, config: EngineConfig, soloist: sf_player::SoloistConfig) {
+        if let Err(error) = self.http.client() {
+            self.player.expect_local(false);
+            self.update(|s| {
+                s.playback = PlaybackAuthState::Error;
+                s.playback_error = mf_i18n::tf(NETWORK_MISCONFIGURED, &[&error]);
+            });
+            return;
+        }
         let (epoch, generation) = {
             let mut inner = lock(&self.inner);
             if inner.engine_busy || inner.premium == Some(false) {
@@ -2020,6 +2036,11 @@ impl AuthService {
     fn mirror_soloist(&self, runtime: sf_player::SoloistState) {
         {
             let mut inner = lock(&self.inner);
+            if let sf_player::SoloistState::Ready { ref version, .. } = runtime
+                && !version.is_empty()
+            {
+                inner.soloist_version = version.clone();
+            }
             inner.soloist_runtime = runtime;
         }
         self.recompute_soloist_snapshot();
@@ -2077,7 +2098,7 @@ impl AuthService {
     }
 
     fn on_soloist_setting_changed(&self) {
-        self.refresh_soloist_binary();
+        self.refresh_soloist_binary(false);
         self.recompute_soloist_snapshot();
         self.recheck_engine_settings();
         // Automatically apply backend / Soloist path switches when signed in so users don't hit an extra Apply step.
@@ -2091,25 +2112,51 @@ impl AuthService {
         }
     }
 
-    fn refresh_soloist_binary(&self) {
+    fn probe_soloist_version_async(&self, binary: PathBuf) {
+        self.spawn(move |service| async move {
+            let version = sf_player::engine::soloist::probe_version_async(&binary)
+                .await
+                .unwrap_or_default();
+            let updated = {
+                let mut inner = lock(&service.inner);
+                if inner.soloist_binary.as_ref() == Some(&binary) && inner.soloist_version != version {
+                    inner.soloist_version = version;
+                    true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                service.recompute_soloist_snapshot();
+            }
+        });
+    }
+
+    fn refresh_soloist_binary(&self, force_probe: bool) {
         if !sf_player::engine::soloist::supported_on_platform() {
             return;
         }
         let custom = self.settings.get_str(SettingKey::SoloistPath);
         let binary = sf_player::engine::soloist::resolve_binary(&custom, &mf_platform::dirs::soloist_bin_dir());
-        let version = binary
-            .as_deref()
-            .and_then(sf_player::engine::soloist::probe_version)
-            .unwrap_or_default();
-        let mut inner = lock(&self.inner);
-        inner.soloist_binary = binary;
-        inner.soloist_version = version;
-        inner.soloist_download_error = None;
+        let want_soloist = self.settings.get_str(SettingKey::PlaybackBackend) == "soloist";
+        let should_probe = {
+            let mut inner = lock(&self.inner);
+            let changed = inner.soloist_binary != binary;
+            inner.soloist_binary = binary.clone();
+            if changed || binary.is_none() {
+                inner.soloist_version.clear();
+            }
+            inner.soloist_download_error = None;
+            (want_soloist || force_probe) && (changed || force_probe || inner.soloist_version.is_empty())
+        };
+        if should_probe && let Some(path) = binary {
+            self.probe_soloist_version_async(path);
+        }
     }
 
     /// Re-scan Soloist binary & version (e.g. after manual install or path edit).
     pub fn refresh_soloist(&self) {
-        self.refresh_soloist_binary();
+        self.refresh_soloist_binary(true);
         self.recompute_soloist_snapshot();
         self.recheck_engine_settings();
     }
@@ -2174,12 +2221,9 @@ impl AuthService {
             let result = sf_player::engine::soloist::download_binary(&http, &bin_dir).await;
             match result {
                 Ok(path) => {
-                    let version = tokio::task::spawn_blocking({
-                        let p = path.clone();
-                        move || sf_player::engine::soloist::probe_version(&p).unwrap_or_default()
-                    })
-                    .await
-                    .unwrap_or_default();
+                    let version = sf_player::engine::soloist::probe_version_async(&path)
+                        .await
+                        .unwrap_or_default();
                     {
                         let mut inner = lock(&service.inner);
                         inner.soloist_downloading = false;

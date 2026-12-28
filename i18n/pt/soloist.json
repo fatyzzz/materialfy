@@ -55,6 +55,7 @@
   "Spotify Soloist stopped: {0}": "O Spotify Soloist parou: {0}",
   "Spotify Soloist {0} · Connected": "Spotify Soloist {0} · Conectado",
   "Spotify Soloist · Connected": "Spotify Soloist · Conectado",
+  "Spotify doesn't give this account the keys to play on this computer. Switch to Spotify Soloist in Playback settings or pick another device": "O Spotify não fornece a esta conta as chaves para tocar neste computador. Mude para o Spotify Soloist nas configurações de reprodução ou escolha outro dispositivo",
   "Spotify doesn’t issue librespot audio keys to newer accounts. Switch to Spotify Soloist (official headless client) to play music on this computer, including lossless audio.": "O Spotify não emite chaves de áudio librespot para contas mais novas. Mude para o Spotify Soloist (cliente oficial) para tocar música neste computador, incluindo lossless.",
   "Starting Spotify Soloist ({0})…": "Iniciando o Spotify Soloist ({0})…",
   "Starting Spotify Soloist…": "Iniciando o Spotify Soloist…",

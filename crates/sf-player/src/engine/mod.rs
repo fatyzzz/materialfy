@@ -29,4 +29,4 @@ pub use player::{
     Engine, EngineConfig, EngineEvent, Interrupted, LoadSpec, LocalState, LocalTrack, Notify, Playback,
     PlaybackResume, PlayerCommand, RepeatMode, Rootlist, RootlistEntry,
 };
-pub use soloist::{SoloistConfig, SoloistEngine, SoloistState};
+pub use soloist::{SoloistConfig, SoloistEngine, SoloistStartError, SoloistState};

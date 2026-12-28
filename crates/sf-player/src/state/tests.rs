@@ -584,8 +584,12 @@ fn a_key_refused_again_after_a_reconnect_blames_the_account() {
     assert!(!core.audio_key_refused);
     assert!(refuse(&mut core).contains(&reconnecting));
     assert!(!core.audio_key_refused, "first refusal tries a reconnect before blaming the account");
-    assert!(refuse(&mut core).contains(&mf_i18n::t(KEY_REFUSED_FOR_ACCOUNT)));
+    let expected_key = key_refused_for_account_key(crate::engine::soloist::supported_on_platform());
+    assert!(refuse(&mut core).contains(&mf_i18n::t(expected_key)));
     assert!(core.audio_key_refused, "repeated refusal flags the account so UI can offer Soloist");
+    assert_eq!(key_refused_for_account_key(false), KEY_REFUSED_FOR_ACCOUNT);
+    assert!(!KEY_REFUSED_FOR_ACCOUNT.contains("Soloist"));
+    assert_eq!(key_refused_for_account_key(true), KEY_REFUSED_FOR_ACCOUNT_WITH_SOLOIST);
     let mut played = core.local.clone();
     played.error = None;
     played.playback = Playback::Playing;

@@ -34,10 +34,20 @@ use crate::state::map;
 /// Exit code returned by Spotify Soloist when the 90-day binary lifetime has expired.
 pub const EXIT_CODE_EXPIRED: i32 = 10;
 
+const PROBE_VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 const WS_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const WS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const INTEGRATOR_NAME: &str = "Materialfy";
 const QUEUE_LIMIT: u32 = 30;
+const PROXY_ENV_VARS: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+const LOOPBACK_NO_PROXY: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 
 /// Configuration for launching Spotify Soloist.
 #[derive(Clone, Debug)]
@@ -60,7 +70,40 @@ pub struct SoloistConfig {
     pub initial_volume: u16,
     /// Personal Soloist API key, provisioned via `setup-api-key` over stdin if present.
     pub api_key: Option<String>,
+    /// App proxy configuration forwarded to Soloist via standard proxy environment variables.
+    pub proxy: sf_auth::ProxyConfig,
 }
+
+/// Typed startup failure for `SoloistEngine::start`, keeping expiry detection independent of UI language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoloistStartError {
+    /// The 90-day Soloist binary expired (exit code 10).
+    Expired,
+    /// Any other startup failure, with a localized user-facing message.
+    Failed(String),
+}
+
+impl SoloistStartError {
+    pub fn into_state(self) -> SoloistState {
+        match self {
+            Self::Expired => SoloistState::Expired,
+            Self::Failed(msg) => SoloistState::Failed(msg),
+        }
+    }
+}
+
+impl std::fmt::Display for SoloistStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Expired => f.write_str(&mf_i18n::t(
+                "This Spotify Soloist build has expired. Download the latest build to continue",
+            )),
+            Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for SoloistStartError {}
 
 /// High-level lifecycle status of Spotify Soloist, observed by AuthService and the UI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -175,16 +218,61 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Query `soloist --version` and return the version token (e.g. "2.1.1.16").
-pub fn probe_version(binary: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new(binary);
-    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    hide_console(&mut cmd);
-    let out = cmd.output().ok()?;
+/// Query `soloist --version` asynchronously with a short timeout so a hanging binary cannot stall callers.
+pub async fn probe_version_async(binary: &Path) -> Option<String> {
+    probe_version_with_timeout(binary, PROBE_VERSION_TIMEOUT).await
+}
+
+async fn probe_version_with_timeout(binary: &Path, timeout: Duration) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    hide_console_tokio(&mut cmd);
+    let child = cmd.spawn().ok()?;
+    let out = tokio::time::timeout(timeout, child.wait_with_output()).await.ok()?.ok()?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
+    parse_version_line(&text)
+}
+
+/// Query `soloist --version` with a bounded timeout and return the version token (e.g. "2.1.1.16").
+pub fn probe_version(binary: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut cmd = std::process::Command::new(binary);
+    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    hide_console(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + PROBE_VERSION_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let stdout = child.stdout.take()?;
+    let mut buf = Vec::new();
+    stdout.take(4096).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
     parse_version_line(&text)
 }
 
@@ -369,12 +457,12 @@ pub fn remove_stored_api_key(data_dir: &Path) {
 
 /// Save the personal Soloist API key into Soloist's data directory via `setup-api-key` stdin.
 /// Never passes the API key on the command line.
-pub async fn setup_api_key(binary: &Path, data_dir: &Path, api_key: &str) -> Result<(), String> {
+pub async fn setup_api_key(binary: &Path, data_dir: &Path, api_key: &str) -> Result<(), SoloistStartError> {
     let key = api_key.trim();
     if key.is_empty() {
-        return Err(mf_i18n::t("Enter your Spotify Soloist API key"));
+        return Err(SoloistStartError::Failed(mf_i18n::t("Enter your Spotify Soloist API key")));
     }
-    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(data_dir).map_err(|e| SoloistStartError::Failed(e.to_string()))?;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.arg("setup-api-key")
         .arg("--data-dir")
@@ -386,26 +474,29 @@ pub async fn setup_api_key(binary: &Path, data_dir: &Path, api_key: &str) -> Res
     hide_console_tokio(&mut cmd);
     let mut child = cmd
         .spawn()
-        .map_err(|e| mf_i18n::tf("Couldn't run Spotify Soloist: {0}", &[&e]))?;
+        .map_err(|e| SoloistStartError::Failed(mf_i18n::tf("Couldn't run Spotify Soloist: {0}", &[&e])))?;
     if let Some(mut stdin) = child.stdin.take() {
         let mut buf = Vec::with_capacity(key.len() + 1);
         buf.extend_from_slice(key.as_bytes());
         buf.push(b'\n');
-        stdin.write_all(&buf).await.map_err(|e| e.to_string())?;
+        stdin.write_all(&buf).await.map_err(|e| SoloistStartError::Failed(e.to_string()))?;
         let _ = stdin.shutdown().await;
     }
-    let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    let output = child.wait_with_output().await.map_err(|e| SoloistStartError::Failed(e.to_string()))?;
     if output.status.success() {
         return Ok(());
     }
     if output.status.code() == Some(EXIT_CODE_EXPIRED) {
-        return Err(mf_i18n::t("This Spotify Soloist build has expired. Download the latest build to continue"));
+        return Err(SoloistStartError::Expired);
     }
     let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if detail.is_empty() {
-        Err(mf_i18n::t("Spotify Soloist rejected the API key"))
+        Err(SoloistStartError::Failed(mf_i18n::t("Spotify Soloist rejected the API key")))
     } else {
-        Err(mf_i18n::tf("Spotify Soloist rejected the API key: {0}", &[&detail]))
+        Err(SoloistStartError::Failed(mf_i18n::tf(
+            "Spotify Soloist rejected the API key: {0}",
+            &[&detail],
+        )))
     }
 }
 
@@ -1041,31 +1132,29 @@ impl SoloistEngine {
         config: SoloistConfig,
         notify: Notify,
         connect: Arc<dyn ConnectBridge>,
-    ) -> Result<Arc<Self>, String> {
-        if !config.binary.is_file() {
-            return Err(mf_i18n::t("Spotify Soloist isn't installed yet"));
+    ) -> Result<Arc<Self>, SoloistStartError> {
+        if let sf_auth::ProxyConfig::Invalid(ref err) = config.proxy {
+            return Err(SoloistStartError::Failed(err.clone()));
         }
-        std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&config.cache_dir).map_err(|e| e.to_string())?;
+        if !config.binary.is_file() {
+            return Err(SoloistStartError::Failed(mf_i18n::t("Spotify Soloist isn't installed yet")));
+        }
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| SoloistStartError::Failed(e.to_string()))?;
+        std::fs::create_dir_all(&config.cache_dir).map_err(|e| SoloistStartError::Failed(e.to_string()))?;
 
         // Provision API key over stdin before launching (never passed on CLI).
         // If no key was passed (e.g. keyring wasn't available yet), reuse Soloist's persisted key file.
         if let Some(key) = config.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
             setup_api_key(&config.binary, &config.data_dir, key).await?;
         } else if !has_stored_api_key(&config.data_dir) {
-            return Err(mf_i18n::t("Enter your Spotify Soloist API key"));
+            return Err(SoloistStartError::Failed(mf_i18n::t("Enter your Spotify Soloist API key")));
         }
 
         // Clean stale WS discovery files before spawning.
         let _ = std::fs::remove_file(config.data_dir.join("ws.addr"));
         let _ = std::fs::remove_file(config.data_dir.join("ws.port"));
 
-        let version = tokio::task::spawn_blocking({
-            let bin = config.binary.clone();
-            move || probe_version(&bin).unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let version = probe_version_async(&config.binary).await.unwrap_or_default();
 
         let log_file = config.data_dir.join("soloist.log");
         let stdout_file = std::fs::File::create(&log_file).ok();
@@ -1096,6 +1185,8 @@ impl SoloistEngine {
             cmd.arg("--audio-device").arg(device);
         }
 
+        apply_proxy_env(&mut cmd, &config.proxy);
+
         cmd.stdin(Stdio::null()).kill_on_drop(true);
         if let Some(out) = stdout_file {
             cmd.stdout(Stdio::from(out));
@@ -1111,7 +1202,7 @@ impl SoloistEngine {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| mf_i18n::tf("Couldn't start Spotify Soloist: {0}", &[&e]))?;
+            .map_err(|e| SoloistStartError::Failed(mf_i18n::tf("Couldn't start Spotify Soloist: {0}", &[&e])))?;
 
         // Wait for ws.addr and ws.port to be created, watching for early exit.
         let ws_url = match wait_for_ws_endpoint(&mut child, &config.data_dir, &log_file).await {
@@ -1129,7 +1220,7 @@ impl SoloistEngine {
 
         let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| {
             let _ = child.start_kill();
-            mf_i18n::tf("Couldn't connect to Spotify Soloist: {0}", &[&e])
+            SoloistStartError::Failed(mf_i18n::tf("Couldn't connect to Spotify Soloist: {0}", &[&e]))
         })?;
 
         let (actions_tx, actions_rx) = mpsc::unbounded_channel();
@@ -1234,17 +1325,91 @@ impl LocalEngine for SoloistEngine {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProxyEnvPlan {
+    Inherit,
+    Clear,
+    Set { url: String, no_proxy: String },
+}
+
+fn merge_no_proxy(existing: Option<&str>) -> String {
+    let mut entries: Vec<&str> = existing
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for host in LOOPBACK_NO_PROXY {
+        if !entries.iter().any(|e| e.eq_ignore_ascii_case(host)) {
+            entries.push(host);
+        }
+    }
+    entries.join(",")
+}
+
+fn proxy_env_plan(
+    proxy: &sf_auth::ProxyConfig,
+    has_env_proxy: bool,
+    existing_no_proxy: Option<&str>,
+) -> ProxyEnvPlan {
+    match proxy {
+        sf_auth::ProxyConfig::Off => ProxyEnvPlan::Clear,
+        sf_auth::ProxyConfig::System => {
+            if has_env_proxy {
+                ProxyEnvPlan::Inherit
+            } else if let Some(url) = proxy.proxy_url() {
+                ProxyEnvPlan::Set { url: url.into(), no_proxy: merge_no_proxy(existing_no_proxy) }
+            } else {
+                ProxyEnvPlan::Inherit
+            }
+        }
+        sf_auth::ProxyConfig::Http(_) | sf_auth::ProxyConfig::Socks(_) => match proxy.proxy_url() {
+            Some(url) => ProxyEnvPlan::Set { url: url.into(), no_proxy: merge_no_proxy(existing_no_proxy) },
+            None => ProxyEnvPlan::Clear,
+        },
+        sf_auth::ProxyConfig::Invalid(_) => ProxyEnvPlan::Clear,
+    }
+}
+
+fn apply_proxy_env(cmd: &mut tokio::process::Command, proxy: &sf_auth::ProxyConfig) {
+    let has_env_proxy = PROXY_ENV_VARS
+        .iter()
+        .any(|var| std::env::var_os(var).is_some_and(|val| !val.is_empty()));
+    let existing_no_proxy = std::env::var("NO_PROXY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("no_proxy").ok().filter(|v| !v.trim().is_empty()));
+    match proxy_env_plan(proxy, has_env_proxy, existing_no_proxy.as_deref()) {
+        ProxyEnvPlan::Inherit => {}
+        ProxyEnvPlan::Clear => {
+            for var in PROXY_ENV_VARS {
+                cmd.env_remove(var);
+            }
+        }
+        ProxyEnvPlan::Set { url, no_proxy } => {
+            for var in PROXY_ENV_VARS {
+                cmd.env(var, &url);
+            }
+            cmd.env("NO_PROXY", &no_proxy);
+            cmd.env("no_proxy", &no_proxy);
+        }
+    }
+}
+
 async fn wait_for_ws_endpoint(
     child: &mut tokio::process::Child,
     data_dir: &Path,
     log_file: &Path,
-) -> Result<String, String> {
+) -> Result<String, SoloistStartError> {
     let deadline = Instant::now() + WS_READY_TIMEOUT;
     let addr_file = data_dir.join("ws.addr");
     let port_file = data_dir.join("ws.port");
     loop {
         if let Ok(Some(exit)) = child.try_wait() {
-            return Err(format_exit_error(exit.code(), log_file));
+            if exit.code() == Some(EXIT_CODE_EXPIRED) {
+                return Err(SoloistStartError::Expired);
+            }
+            return Err(SoloistStartError::Failed(format_exit_error(exit.code(), log_file)));
         }
         if let Ok(port_str) = std::fs::read_to_string(&port_file) {
             let port = port_str.trim();
@@ -1258,7 +1423,7 @@ async fn wait_for_ws_endpoint(
             }
         }
         if Instant::now() >= deadline {
-            return Err(mf_i18n::t("Spotify Soloist didn't start in time"));
+            return Err(SoloistStartError::Failed(mf_i18n::t("Spotify Soloist didn't start in time")));
         }
         tokio::time::sleep(WS_POLL_INTERVAL).await;
     }
@@ -2249,5 +2414,100 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), stopped_rx.wait_for(|d| *d)).await.unwrap().unwrap();
         assert!(ended.load(Ordering::SeqCst));
         assert_eq!(status_rx.borrow().as_str(), "error");
+    }
+
+    #[test]
+    fn proxy_env_plan_handles_off_system_http_and_socks() {
+        assert_eq!(proxy_env_plan(&sf_auth::ProxyConfig::Off, true, None), ProxyEnvPlan::Clear);
+        assert_eq!(proxy_env_plan(&sf_auth::ProxyConfig::System, true, None), ProxyEnvPlan::Inherit);
+
+        let http = sf_auth::ProxyConfig::from_parts(sf_auth::ProxyMode::Http, "127.0.0.1", "8080", "alice", "s3cr3t").unwrap();
+        assert_eq!(
+            proxy_env_plan(&http, false, Some("corp.local, localhost")),
+            ProxyEnvPlan::Set {
+                url: "http://alice:s3cr3t@127.0.0.1:8080/".into(),
+                no_proxy: "corp.local,localhost,127.0.0.1,::1".into(),
+            }
+        );
+
+        let socks = sf_auth::ProxyConfig::from_parts(sf_auth::ProxyMode::Socks, "127.0.0.1", "1080", "", "").unwrap();
+        assert_eq!(
+            proxy_env_plan(&socks, false, None),
+            ProxyEnvPlan::Set {
+                url: "socks5h://127.0.0.1:1080".into(),
+                no_proxy: "127.0.0.1,localhost,::1".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn soloist_start_error_maps_expired_without_string_matching() {
+        assert_eq!(SoloistStartError::Expired.into_state(), SoloistState::Expired);
+        assert_eq!(
+            SoloistStartError::Failed("custom".into()).into_state(),
+            SoloistState::Failed("custom".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_version_times_out_on_hanging_binary() {
+        let sleep_bin = Path::new("/bin/sleep");
+        let bin = if sleep_bin.is_file() { sleep_bin } else { Path::new("/usr/bin/sleep") };
+        if !bin.is_file() {
+            return;
+        }
+        // Create a tiny executable script that sleeps forever on `--version`.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mf-soloist-hang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-soloist");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let res = probe_version_with_timeout(&script, Duration::from_millis(150)).await;
+        assert_eq!(res, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_returns_typed_expired_error_on_exit_code_10() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mf-soloist-expired-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/credentials")).unwrap();
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        std::fs::write(dir.join("data/credentials/api_key"), "dummy").unwrap();
+        let script = dir.join("fake-soloist");
+        std::fs::write(&script, "#!/bin/sh\nexit 10\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = SoloistConfig {
+            binary: script,
+            data_dir: dir.join("data"),
+            cache_dir: dir.join("cache"),
+            cache_size_mb: 100,
+            device_name: "Test".into(),
+            audio_device: None,
+            normalisation: false,
+            initial_volume: 32768,
+            api_key: None,
+            proxy: sf_auth::ProxyConfig::Off,
+        };
+        let connect: Arc<dyn ConnectBridge> = Arc::new(SlowFailConnect {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            started: Arc::new(tokio::sync::Notify::new()),
+        });
+        let err = match SoloistEngine::start(cfg, Arc::new(|_| {}), connect).await {
+            Ok(_) => panic!("expected expired error"),
+            Err(err) => err,
+        };
+        assert_eq!(err, SoloistStartError::Expired);
+        assert_eq!(err.into_state(), SoloistState::Expired);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

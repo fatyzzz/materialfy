@@ -19,8 +19,7 @@ use crate::oauth::{DEFAULT_WEB_CLIENT_ID, StoredToken};
 
 /// Имя сервиса в хранилище ОС (Windows Credential Manager и т. п.).
 pub const SERVICE: &str = "materialfy";
-/// Allow enough time for interactive OS keyring unlock prompts (e.g. gcr-prompter after login).
-const TIMEOUT: Duration = Duration::from_secs(120);
+const TIMEOUT: Duration = Duration::from_secs(20);
 const RECORD_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
