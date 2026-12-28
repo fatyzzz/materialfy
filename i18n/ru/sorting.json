@@ -5,5 +5,9 @@
   "Library order": "Порядок библиотеки",
   "Most played": "Чаще всего",
   "The order Spotify shows on your phone, with what you play on any device": "Тот же порядок, что в Spotify на телефоне: учитывает прослушанное на любом устройстве",
-  "What you listen to most comes first, by the recent plays this app knows": "Сначала то, что вы слушаете чаще, — по недавним прослушиваниям, известным приложению"
+  "What you listen to most comes first, by the recent plays this app knows": "Сначала то, что вы слушаете чаще, — по недавним прослушиваниям, известным приложению",
+  "Order inside playlists": "Порядок в плейлистах",
+  "Playlist order": "Порядок плейлиста",
+  "Sort tracks": "Сортировать треки",
+  "Used until you pick another order in the playlist itself. Nothing is changed on Spotify": "Действует, пока в самом плейлисте не выбран другой. В Spotify ничего не меняется"
 }

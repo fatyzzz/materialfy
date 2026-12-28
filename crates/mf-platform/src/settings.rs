@@ -103,6 +103,10 @@ pub enum SettingKey {
     LibraryView,
     /// "auto" (порядок «Недавние» самого Spotify) | "recent" | "plays" | "added" | "alpha" | "author" | "spotify"
     LibrarySort,
+    /// порядок треков в плейлистах, где своего не выбрали: "" (порядок плейлиста) | "title" | "artist" | "album" | "added" | "duration"
+    PlaylistSort,
+    /// порядок, выбранный в самих плейлистах: "id=порядок" через запятую
+    PlaylistSorts,
     /// скрытые полки главной через запятую (quick,recent,madeForYou,podcasts,topArtists,topTracks)
     HomeHidden,
     /// сцена «Радио» на главной
@@ -207,7 +211,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 96] = [
+    pub const ALL: [SettingKey; 98] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -257,6 +261,8 @@ impl SettingKey {
         SettingKey::WindowMaximized,
         SettingKey::LibraryView,
         SettingKey::LibrarySort,
+        SettingKey::PlaylistSort,
+        SettingKey::PlaylistSorts,
         SettingKey::HomeHidden,
         SettingKey::HomeRadioHidden,
         SettingKey::SidebarLibrary,
@@ -359,6 +365,8 @@ impl SettingKey {
             WindowMaximized => "windowMaximized",
             LibraryView => "libraryView",
             LibrarySort => "librarySort",
+            PlaylistSort => "playlistSort",
+            PlaylistSorts => "playlistSorts",
             HomeHidden => "homeHidden",
             HomeRadioHidden => "homeRadioHidden",
             SidebarLibrary => "sidebarLibrary",
@@ -475,6 +483,8 @@ impl SettingKey {
             WindowMaximized => Bool(false),
             LibraryView => Str("grid".into()),
             LibrarySort => Str("auto".into()),
+            PlaylistSort => Str(String::new()),
+            PlaylistSorts => Str(String::new()),
             HomeHidden => Str(String::new()),
             HomeRadioHidden => Bool(false),
             SidebarLibrary => Bool(false),
@@ -1288,7 +1298,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 96);
+        assert_eq!(SettingKey::ALL.len(), 98);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());
@@ -1652,7 +1662,7 @@ mod tests {
             "animations", "lowPowerMode", "gpuPreference", "rightPanelOpen", "rightPanelTab", "sidebarCollapsed", "windowWidth",
             "windowHeight", "windowX", "windowY", "windowMaximized", "closeToTray", "wheelStep", "floatingPlayer", "floatingPlayerStyle",
             "taskbarWidgetPos", "floatingKeyHints", "floatingHideFullscreen", "floatingHideMaximized", "floatingOffsetX", "floatingScale", "floatingEdge", "floatingFreeX", "floatingFreeY", "libraryView",
-            "librarySort", "homeHidden", "homeRadioHidden", "sidebarLibrary", "bitrate", "normalisation", "gapless", "autoplay", "volume", "audioDevice",
+            "librarySort", "playlistSort", "playlistSorts", "homeHidden", "homeRadioHidden", "sidebarLibrary", "bitrate", "normalisation", "gapless", "autoplay", "volume", "audioDevice",
             "audioCache", "audioCacheMb", "playbackAuthorized", "deviceName", "webClientId", "apiLimitTipDismissed", "proxyMode", "proxyHost",
             "proxyPort", "proxyUsername", "coversBypassProxy", "pins", "hiddenTracks", "radioSeeds", "language", "uiScale", "autoUpdateCheck",
             "updateChannel", "skippedVersion", "reportPlays",

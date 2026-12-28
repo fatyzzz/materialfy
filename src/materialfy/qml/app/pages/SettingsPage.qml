@@ -1098,6 +1098,19 @@ Page {
                 currentValue: Settings.librarySort
                 onActivated: v => Settings.librarySort = v
             }
+        }
+        SettingRow {
+            title: I18n.t("Order inside playlists")
+            description: I18n.t("Used until you pick another order in the playlist itself. Nothing is changed on Spotify")
+            MenuField {
+                implicitWidth: page.compact && !Theme.mobile ? 220 : 280
+                leadingIcon: "sort"
+                model: SortModes.tracks(I18n)
+                currentValue: Settings.playlistSort
+                onActivated: v => Settings.playlistSort = v
+            }
+        }
+
         SettingRow {
             visible: !Theme.mobile
             title: I18n.t("Sidebar list")

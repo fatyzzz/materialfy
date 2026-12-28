@@ -81,6 +81,7 @@ TrackListPage {
     emptyIcon: "queue_music"
     emptyTitle: I18n.t("This playlist has no tracks")
     emptyText: canEdit ? I18n.t("Tap “Edit playlist” to add tracks") : ""
+    sortId: playlistId
     addedColumn: collaborative || blend ? "by" : (model && model.count > 0 && (model.get(0).addedAt ?? "") !== "" ? "at" : "")
     contentRightInset: editing && panelOpen && !compactPanel ? addPanel.panelWidth + 8 : 0
     onEditingChanged: if (!editing) panelOpen = false

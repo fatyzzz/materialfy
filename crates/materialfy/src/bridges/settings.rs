@@ -86,6 +86,8 @@ pub mod qobject {
         #[qproperty(bool, window_maximized, cxx_name = "windowMaximized", READ, WRITE = set_window_maximized, NOTIFY = window_maximized_changed)]
         #[qproperty(QString, library_view, cxx_name = "libraryView", READ, WRITE = set_library_view, NOTIFY = library_view_changed)]
         #[qproperty(QString, library_sort, cxx_name = "librarySort", READ, WRITE = set_library_sort, NOTIFY = library_sort_changed)]
+        #[qproperty(QString, playlist_sort, cxx_name = "playlistSort", READ, WRITE = set_playlist_sort, NOTIFY = playlist_sort_changed)]
+        #[qproperty(QString, playlist_sorts, cxx_name = "playlistSorts", READ, WRITE = set_playlist_sorts, NOTIFY = playlist_sorts_changed)]
         #[qproperty(QString, home_hidden, cxx_name = "homeHidden", READ, WRITE = set_home_hidden, NOTIFY = home_hidden_changed)]
         /// сцена «Радио» на главной
         #[qproperty(bool, home_radio_hidden, cxx_name = "homeRadioHidden", READ, WRITE = set_home_radio_hidden, NOTIFY = home_radio_hidden_changed)]
@@ -201,6 +203,8 @@ pub mod qobject {
         fn set_window_maximized(self: Pin<&mut Settings>, value: bool);
         fn set_library_view(self: Pin<&mut Settings>, value: QString);
         fn set_library_sort(self: Pin<&mut Settings>, value: QString);
+        fn set_playlist_sort(self: Pin<&mut Settings>, value: QString);
+        fn set_playlist_sorts(self: Pin<&mut Settings>, value: QString);
         fn set_home_hidden(self: Pin<&mut Settings>, value: QString);
         fn set_home_radio_hidden(self: Pin<&mut Settings>, value: bool);
         fn set_sidebar_library(self: Pin<&mut Settings>, value: bool);
@@ -385,6 +389,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "librarySortChanged"]
         fn library_sort_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "playlistSortChanged"]
+        fn playlist_sort_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "playlistSortsChanged"]
+        fn playlist_sorts_changed(self: Pin<&mut Settings>);
         #[qsignal]
         #[cxx_name = "homeHiddenChanged"]
         fn home_hidden_changed(self: Pin<&mut Settings>);
@@ -747,6 +757,8 @@ settings! {
     window_maximized: bool = WindowMaximized, set_window_maximized, window_maximized_changed;
     library_view: QString = LibraryView, set_library_view, library_view_changed;
     library_sort: QString = LibrarySort, set_library_sort, library_sort_changed;
+    playlist_sort: QString = PlaylistSort, set_playlist_sort, playlist_sort_changed;
+    playlist_sorts: QString = PlaylistSorts, set_playlist_sorts, playlist_sorts_changed;
     home_hidden: QString = HomeHidden, set_home_hidden, home_hidden_changed;
     home_radio_hidden: bool = HomeRadioHidden, set_home_radio_hidden, home_radio_hidden_changed;
     sidebar_library: bool = SidebarLibrary, set_sidebar_library, sidebar_library_changed;

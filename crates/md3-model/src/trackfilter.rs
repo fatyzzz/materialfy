@@ -47,6 +47,20 @@ pub fn matches(haystack: &str, words: &[String]) -> bool {
     words.iter().all(|w| haystack.contains(w.as_str()))
 }
 
+/// Порядок строк: "title" | "artist" | "album" | "added" (новые первыми) | "duration"; иначе — как есть.
+/// Равные остаются в порядке источника.
+pub fn sort_rows<R: std::ops::Deref<Target = Map<String, Value>>>(rows: &mut [R], sort: &str) {
+    let text = |row: &R, key: &str| normalize(&field_text(row.get(key)));
+    match sort {
+        "title" => rows.sort_by_cached_key(|row| text(row, "title")),
+        "artist" => rows.sort_by_cached_key(|row| (text(row, "artists"), text(row, "album"))),
+        "album" => rows.sort_by_cached_key(|row| text(row, "album")),
+        "added" => rows.sort_by_cached_key(|row| std::cmp::Reverse(field_text(row.get("addedAt")))),
+        "duration" => rows.sort_by_cached_key(|row| row.get("durationMs").and_then(Value::as_i64).unwrap_or(0)),
+        _ => {}
+    }
+}
+
 /// Как применить новый результат фильтра к модели (_refresh(reset=False) в yamusic-md3):
 /// обычно источник меняется одним куском — догрузка, новый лайк в начале, снятый лайк.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +120,31 @@ mod tests {
         assert_eq!(haystack(&r), "x   ");
         let r = row(json!({"title": 0, "version": 12, "artists": true}));
         assert_eq!(haystack(&r), " 12 true ");
+    }
+
+    #[test]
+    fn rows_sort_by_a_column_and_ties_keep_their_place() {
+        let rows = || -> Vec<Box<Map<String, Value>>> {
+            [
+                json!({"title": "b", "artists": "Z", "album": "x", "durationMs": 3, "addedAt": "2026-01-02"}),
+                json!({"title": "Ёж", "artists": "a", "album": "x", "durationMs": 1, "addedAt": ""}),
+                json!({"title": "A", "artists": "Z", "album": "w", "durationMs": 2, "addedAt": "2026-03-01"}),
+            ]
+            .into_iter()
+            .map(|value| Box::new(row(value)))
+            .collect()
+        };
+        let sorted = |sort: &str| {
+            let mut rows = rows();
+            sort_rows(&mut rows, sort);
+            rows.iter().map(|row| row["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(sorted(""), ["b", "Ёж", "A"]);
+        assert_eq!(sorted("title"), ["A", "b", "Ёж"]);
+        assert_eq!(sorted("artist"), ["Ёж", "A", "b"]);
+        assert_eq!(sorted("album"), ["A", "b", "Ёж"]);
+        assert_eq!(sorted("added"), ["A", "b", "Ёж"]);
+        assert_eq!(sorted("duration"), ["Ёж", "A", "b"]);
     }
 
     #[test]

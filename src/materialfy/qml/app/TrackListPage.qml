@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Md3
 import Materialfy.Core
+import "SortModes.js" as SortModes
 
 // Страница со списком треков (виртуализированный ListView): шапка прокручивается вместе со списком.
 // Поиск по списку (кнопка в шапке или Ctrl+F): пока в поле есть текст, список показывает найденное,
@@ -54,6 +55,12 @@ Item {
     // запрос уходит в фильтр с задержкой: полный сброс модели на каждый символ дороги
     onSearchTextChanged: searchDebounce.restart()
     readonly property var shownModel: model ? filter : null   // то, что в списке: всё или найденное
+    // Порядок строк (Settings.playlistSorts по sortId, иначе Settings.playlistSort); "" у sortId — сортировки нет
+    property string sortId
+    readonly property string trackSort: sortId === "" ? ""
+        : SortModes.saved(Settings.playlistSorts, sortId) ?? Settings.playlistSort
+    // перемешиванию порядок не важен, а с самим плейлистом Spotify знает, откуда играет, и работает Smart Shuffle
+    readonly property var shuffleModel: filter.query.trim() === "" ? model : shownModel
 
     signal trackActivated(int row)
     signal trackRemoved(int row)               // «убрать» в режиме правки (row — индекс в model)
@@ -126,6 +133,7 @@ Item {
     TrackFilter {
         id: filter
         source: page.model
+        sort: page.editing ? "" : page.trackSort   // правка идёт по настоящим местам
         // query ставит searchDebounce: привязка к page.searchText сбрасывала модель на каждый символ
     }
     Timer {
@@ -293,7 +301,7 @@ Item {
                 width: Math.min(parent.width - 32, 520)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                visible: filter.active && filter.count === 0 && !(page.model && page.model.loading)
+                visible: filter.query.trim() !== "" && filter.count === 0 && !(page.model && page.model.loading)
                 // цитируем filter.query, а не searchText: текст должен совпадать с тем, что реально отражает список
                 text: I18n.t("Nothing in this list matches “{0}”", filter.query.trim())
                 type: "bodyLarge"
@@ -441,7 +449,7 @@ Item {
                         style: "tonal"
                         size: "m"
                         enabled: page.shownModel !== null && page.shownModel.count > 0
-                        onClicked: Player.shuffleFrom(page.shownModel)
+                        onClicked: Player.shuffleFrom(page.shuffleModel)
                     }
                     // телефон: перемешивание — круглой кнопкой, иначе «Сохранить» и поиск уезжали на вторую строку
                     IconButton {
@@ -451,7 +459,7 @@ Item {
                         style: "tonal"
                         size: "s"
                         enabled: page.shownModel !== null && page.shownModel.count > 0
-                        onClicked: Player.shuffleFrom(page.shownModel)
+                        onClicked: Player.shuffleFrom(page.shuffleModel)
                     }
                     // телефон: умное перемешивание — тоже круглой кнопкой
                     IconButton {
@@ -461,7 +469,7 @@ Item {
                         style: "tonal"
                         size: "s"
                         enabled: page.shownModel !== null && page.shownModel.count > 0
-                        onClicked: Player.smartShuffleFrom(page.shownModel)
+                        onClicked: Player.smartShuffleFrom(page.shuffleModel)
                     }
                     Button {
                         visible: page.showPlayButtons && page.smartShuffleButton && !Player.remote && !Theme.mobile
@@ -470,11 +478,21 @@ Item {
                         style: "tonal"
                         size: "m"
                         enabled: page.shownModel !== null && page.shownModel.count > 0
-                        onClicked: Player.smartShuffleFrom(page.shownModel)
+                        onClicked: Player.smartShuffleFrom(page.shuffleModel)
                     }
                     Loader {
                         active: page.headerExtra !== null
                         sourceComponent: page.headerExtra
+                    }
+                    IconButton {
+                        id: sortButton
+                        visible: page.sortId !== "" && page.model !== null && page.model.count > 0
+                        Accessible.name: I18n.t("Sort tracks")
+                        icon: "sort"
+                        size: Theme.mobile ? "s" : "m"
+                        style: page.trackSort !== "" ? "tonal" : "standard"
+                        onClicked: sortMenu.open(SortModes.tracks(I18n).map(s => ({ id: s.id, text: s.text, checked: s.id === page.trackSort })),
+                                                 sortButton.mapToItem(sortMenu, 0, sortButton.height))
                     }
                     IconButton {
                         visible: page.model !== null && page.model.count > 0
@@ -509,7 +527,7 @@ Item {
                         Keys.onEscapePressed: page.closeSearch()
                     }
                     Label {
-                        visible: filter.active
+                        visible: filter.query.trim() !== ""
                         text: I18n.t("{0} of {1}", filter.count, page.model ? page.model.count : 0)
                         type: "bodyMedium"
                         color: Theme.fgSurfaceVariant
@@ -518,6 +536,13 @@ Item {
                 }
             }
         }
+    }
+
+    Menu {
+        id: sortMenu
+        anchors.fill: parent
+        z: 50
+        onTriggered: (id, item) => Settings.playlistSorts = SortModes.remember(Settings.playlistSorts, page.sortId, id)
     }
 
     // Первая загрузка / пусто
