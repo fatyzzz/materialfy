@@ -380,6 +380,8 @@ pub fn friendly_connect_error(error: &anyhow::Error) -> String {
         mf_i18n::t("Spotify didn't accept the saved sign-in. Allow playback again")
     } else if lower.contains("premium") {
         mf_i18n::t(PREMIUM_REQUIRED)
+    } else if lower.contains("timed out") || lower.contains("deadline expired") {
+        mf_i18n::t(CONNECT_TIMED_OUT)
     } else if lower.contains("dns") || lower.contains("connect") || lower.contains("resolve") {
         mf_i18n::tf("Couldn't reach Spotify: {0}", &[&text])
     } else {
@@ -506,11 +508,6 @@ impl Engine {
             .await
             .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
         let _ = session.login5().auth_token().await;
-        session
-            .dealer()
-            .start()
-            .await
-            .with_context(|| mf_i18n::t("Spotify session didn't start"))?;
 
         let put_state = PutStateRequest {
             member_type: EnumOrUnknown::new(MemberType::CONNECT_STATE),
@@ -547,10 +544,26 @@ impl Engine {
         let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let bg_session = session.clone();
         tokio::spawn(async move {
+            // Start the dealer push WebSocket in the background (matching Spirc): a transient
+            // dealer connect timeout shouldn't tear down an authenticated session or block Soloist.
+            let started = tokio::select! {
+                _ = async {
+                    while !*stop_rx.borrow() {
+                        if stop_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => return,
+                res = bg_session.dealer().start() => res,
+            };
+            if let Err(err) = started {
+                tracing::warn!("observer dealer didn't start (continuing without push updates): {err}");
+                return;
+            }
             loop {
                 tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow() {
                             break;
                         }
                     }
@@ -2220,6 +2233,8 @@ mod tests {
         assert_eq!(friendly_connect_error(&premium), PREMIUM_REQUIRED);
         let dns = anyhow!("failed to resolve ap");
         assert!(friendly_connect_error(&dns).starts_with("Couldn't reach Spotify"));
+        let timeout = anyhow!("Websocket couldn't be started because: Deadline expired before operation could complete {{ timed out }}");
+        assert_eq!(friendly_connect_error(&timeout), CONNECT_TIMED_OUT);
         let other = anyhow!("something else");
         assert_eq!(friendly_connect_error(&other), "something else");
     }
