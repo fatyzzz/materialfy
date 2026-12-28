@@ -640,6 +640,32 @@ pub struct RodioSink {
     /// Reading the outgoing track's last seconds ahead for a crossfade:
     /// how many frames of it have gone to the queue so far.
     collecting: Option<u64>,
+    /// Set while the chosen device is missing and sound goes elsewhere.
+    returning: Option<Arc<AtomicBool>>,
+}
+
+/// How often to look for a chosen device that went away.
+const RETURN_POLL: Duration = Duration::from_secs(3);
+
+/// Looks for `wanted` off the audio thread, since listing devices can block.
+/// The flag turns true once it is back; dropping the flag ends the search.
+fn watch_return(wanted: String, names: fn() -> Vec<String>, poll: Duration) -> Arc<AtomicBool> {
+    let back = Arc::new(AtomicBool::new(false));
+    let flag = Arc::downgrade(&back);
+    let spawned = thread::Builder::new().name("audio-return".into()).spawn(move || {
+        loop {
+            thread::sleep(poll);
+            let Some(flag) = flag.upgrade() else { return };
+            if names().contains(&wanted) {
+                flag.store(true, Ordering::Release);
+                return;
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        log::warn!("cannot watch for the chosen audio output: {error}");
+    }
+    back
 }
 
 struct Output {
@@ -877,6 +903,30 @@ impl RodioSink {
             stretch: TimeStretch::new(SAMPLE_RATE, NUM_CHANNELS as usize),
             track: 0,
             collecting: None,
+            returning: None,
+        }
+    }
+
+    /// A chosen device that went away (headphones, a dock) leaves the music on
+    /// the default output. Go back to it once it is there again.
+    fn follow_chosen_device(&mut self) {
+        let wanted = self.device.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let (Some(wanted), Some(output)) = (wanted, &self.output) else {
+            self.returning = None;
+            return;
+        };
+        if output.device.device_name() == wanted {
+            self.returning = None;
+            return;
+        }
+        match &self.returning {
+            Some(back) if back.load(Ordering::Acquire) => {
+                log::info!("audio output: {wanted} is back");
+                self.returning = None;
+                self.output = None;
+            }
+            Some(_) => {}
+            None => self.returning = Some(watch_return(wanted.to_owned(), output_devices, RETURN_POLL)),
         }
     }
 
@@ -1031,6 +1081,7 @@ impl Sink for RodioSink {
         let track = self.control.report.track.load(Ordering::Relaxed);
         let new_track = track != self.track;
         self.track = track;
+        self.follow_chosen_device();
         // Sound arriving without a Play first still has a device to go to.
         self.ensure_open()?;
         let reset = self.control.take_reset();
@@ -1520,6 +1571,19 @@ mod tests {
         sink.write(packet(), &mut converter).unwrap();
         assert_eq!(running(&sink), Some(true), "and so does sound");
         assert!(sink.stop().is_ok());
+    }
+
+    #[test]
+    fn a_chosen_device_is_noticed_when_it_comes_back() {
+        let poll = Duration::from_millis(5);
+        let gone = watch_return("Headphones".into(), || vec!["Speakers".into()], poll);
+        let back = watch_return("Headphones".into(), || vec!["Speakers".into(), "Headphones".into()], poll);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !back.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(poll);
+        }
+        assert!(back.load(Ordering::Acquire));
+        assert!(!gone.load(Ordering::Acquire));
     }
 
     fn no_device(_: Option<&str>, _: u32, _: &AudioControl) -> Result<Output, OpenError> {

@@ -1708,14 +1708,8 @@ Page {
         SettingRow {
             visible: !Theme.mobile
             title: I18n.t("Output device")
-            description: I18n.t("Where this computer’s audio goes")
-            MenuField {
-                implicitWidth: page.compact && !Theme.mobile ? 220 : 280
-                leadingIcon: "speaker"
-                model: [{ id: "", text: I18n.t("System default") }].concat((Settings.audioDevices ?? []).map(d => ({ id: d, text: d })))
-                currentValue: Settings.audioDevice
-                onActivated: v => Settings.audioDevice = v
-            }
+            description: I18n.t("Where this computer’s audio goes. If the device is unplugged, the music moves to the system default and comes back with it")
+            OutputField { implicitWidth: page.compact && !Theme.mobile ? 220 : 280 }
         }
         SettingRow {
             title: I18n.t("Volume")
