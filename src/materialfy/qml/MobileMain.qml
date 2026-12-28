@@ -241,7 +241,13 @@ Window {
                         onClicked: router.push("recents")
                     }
                     IconButton {
+                        icon: "group"
+                        Accessible.name: I18n.t("Friends")
+                        onClicked: router.push("friends")
+                    }
+                    IconButton {
                         icon: "new_releases"
+                        Accessible.name: I18n.t("New releases")
                         onClicked: router.push("releases")
                     }
                     Item {
@@ -287,6 +293,7 @@ Window {
                         radio: Qt.resolvedUrl("app/pages/RadioPage.qml"),
                         releases: Qt.resolvedUrl("app/pages/ReleasesPage.qml"),
                         recents: Qt.resolvedUrl("app/pages/RecentsPage.qml"),
+                        friends: Qt.resolvedUrl("app/pages/FriendsPage.qml"),
                         settings: Qt.resolvedUrl("app/pages/SettingsPage.qml"),
                         account: Qt.resolvedUrl("app/pages/AccountPage.qml"),
                         playback: Qt.resolvedUrl("app/pages/PlaybackSetupPage.qml")
@@ -295,7 +302,7 @@ Window {
                     // на каждый тап, на телефоне это заметная пауза
                     // «Любимые» — тоже: сборка ~150 строк занимала до 0,75 с между тапом и переходом
                     keepAlive: ["home", "search", "library", "settings", "liked"]
-                    pushOnReset: ["account", "playback", "liked", "releases", "recents", "radio", "folder"]
+                    pushOnReset: ["account", "playback", "liked", "releases", "recents", "friends", "radio", "folder"]
                     Component.onCompleted: {
                         Qt.callLater(router._prewarm)
                         const [name, id] = win.startPage.split(":")
