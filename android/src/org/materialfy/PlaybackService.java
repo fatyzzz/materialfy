@@ -96,6 +96,8 @@ public class PlaybackService extends Service
     private WifiManager.WifiLock wifiLock;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    // пауза из-за фокуса уже дошла до плеера: если он снова играет, продолжил сам пользователь
+    private boolean pausedForFocus;
     // Canvas качается отдельно: видео в несколько мегабайт не должно задерживать обложку следующего трека
     private final ExecutorService canvasLoader = Executors.newSingleThreadExecutor();
     private final IslandNotification island = new IslandNotification();
@@ -144,6 +146,7 @@ public class PlaybackService extends Service
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
         switch (change) {
         case AudioManager.AUDIOFOCUS_GAIN:
+        pausedForFocus = false;
             hasFocus = true;
             if (resumeOnFocusGain) {
                 resumeOnFocusGain = false;
@@ -153,11 +156,13 @@ public class PlaybackService extends Service
         case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
             // звонок, навигатор: пауза и продолжение, когда фокус вернут
             if (latest.playing && latest.local) {
+                pausedForFocus = false;
                 resumeOnFocusGain = true;
                 MobileBridge.send("pause", 0);
             }
             break;
         case AudioManager.AUDIOFOCUS_LOSS:
+            hasFocus = false;
             hasFocus = false;
             resumeOnFocusGain = false;
             if (latest.playing && latest.local)
@@ -165,9 +170,13 @@ public class PlaybackService extends Service
             break;
         default:
             break;
+            boolean waited = resumeOnFocusGain;
         }
+            pausedForFocus = false;
     };
 
+            else if (waited)
+                apply();   // ждали возврата фокуса, а его забрали насовсем: отпустить сервис и блокировки
     // ---- из MobileBridge (любой поток) ----
 
     // Сердце в карточке плеера: трек сохранён / нет (Library.isSaved). Состояние живёт до следующего updateMedia
@@ -376,7 +385,9 @@ public class PlaybackService extends Service
         if (waitingFocus)
             MAIN.postDelayed(giveUpResume, RESUME_WAIT_MS);
         if (s.playing && s.local) {
-            requestFocus();
+            // пока пауза из-за фокуса ещё в пути к плееру, фокус обратно не отбираем
+            if (!resumeOnFocusGain && !requestFocus())
+                MobileBridge.send("pause", 0);   // идёт звонок: система не даёт фокус, музыка не должна играть поверх
             setNoisy(true);
             acquireLocks();
         } else if (waitingFocus) {
@@ -390,6 +401,11 @@ public class PlaybackService extends Service
         updateIsland();
         // без острова таймер не нужен: секундный тик зря будил бы главный поток
         if (s.playing && IslandNotification.supported() && IslandNotification.enabled(this))
+        if (resumeOnFocusGain && s.playing == pausedForFocus) {
+            // пауза дошла до плеера; а если он снова играет, пользователь не стал ждать конца звонка
+            resumeOnFocusGain = !s.playing;
+            pausedForFocus = !s.playing;
+        }
             MAIN.postDelayed(islandTick, IslandNotification.tickMs(this));
 
         Notification notification = buildNotification();
@@ -506,7 +522,7 @@ public class PlaybackService extends Service
             stopForeground(remove);
     }
 
-    private void requestFocus()
+    private boolean requestFocus()
     {
         if (hasFocus)
             return;
@@ -532,7 +548,8 @@ public class PlaybackService extends Service
 
     private void abandonFocus()
     {
-        if (!hasFocus || audio == null)
+        // и без фокуса: после временной потери запрос ещё стоит в очереди системы и вернул бы его закрытому плееру
+        if (audio == null)
             return;
         hasFocus = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null)
@@ -576,7 +593,7 @@ public class PlaybackService extends Service
     private void loadCover(String url)
     {
         if (url == null || url.isEmpty())
-            return;
+            return true;
         loader.execute(() -> {
             Bitmap bitmap = null;
             try {
@@ -584,6 +601,7 @@ public class PlaybackService extends Service
                     bitmap = BitmapFactory.decodeFile(url.startsWith("file:") ? new URL(url).getPath() : url);
                 } else {
                     HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        return hasFocus;
                     connection.setConnectTimeout(10000);
                     connection.setReadTimeout(15000);
                     try (InputStream in = connection.getInputStream()) {
