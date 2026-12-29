@@ -42,5 +42,8 @@
   "Send": "Enviar",
   "Couldn't send the message": "Não foi possível enviar a mensagem",
   "Couldn't load the messages": "Não foi possível carregar as mensagens",
+  "Couldn't load your Wrapped": "Não foi possível carregar a sua Retrospectiva",
+  "Spotify Wrapped": "Retrospectiva do Spotify",
+  "Previous": "Anterior",
   "Back": "Voltar"
 }

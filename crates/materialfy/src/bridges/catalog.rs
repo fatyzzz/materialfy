@@ -809,7 +809,8 @@ impl qobject::Catalog {
         let thread = self.qt_thread();
         let catalog = ctx().services.catalog.clone();
         ctx().rt.spawn(async move {
-            let uri = format!("spotify:track:{}", url.rsplit('/').next().unwrap_or_default());
+            // видео без своей песни приходит как manifest:<id>
+            let uri = if url.starts_with("manifest:") { url } else { format!("spotify:track:{}", url.rsplit('/').next().unwrap_or_default()) };
             let (page, error) = match catalog.open_clip(&uri, &title).await {
                 Ok(page) => (page, String::new()),
                 Err(error) => (String::new(), error),

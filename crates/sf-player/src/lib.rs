@@ -21,6 +21,7 @@ use std::sync::Arc;
 use md3_model::{DeviceItem, PlayContext, QueueRow, TrackItem};
 use tokio::sync::{broadcast, watch};
 
+pub mod preview;
 pub use engine::sink::output_devices;
 pub use engine::{EngineConfig, LoadSpec, LocalState, RepeatMode, Rootlist, RootlistEntry};
 pub use handle::PlayerHandle;

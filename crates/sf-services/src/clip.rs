@@ -31,9 +31,16 @@ struct Clip {
     info: Vec<u8>,
 }
 
+/// A video that is no track of its own (the artist's message in Wrapped): "manifest:" and the manifest's id.
+const BARE: &str = "manifest:";
+
 /// Address of the page that plays `uri` (the video's own track).
 pub async fn serve(session: Session, http: reqwest::Client, uri: &str, title: &str) -> anyhow::Result<String> {
-    let id = session_reads::video_manifest(&session, uri).await.ok_or_else(|| anyhow::anyhow!("no video manifest"))?;
+    let id = match uri.strip_prefix(BARE) {
+        Some(id) => id.to_owned(),
+        None => session_reads::video_manifest(&session, uri).await.ok_or_else(|| anyhow::anyhow!("no video manifest"))?,
+    };
+    anyhow::ensure!(id.bytes().all(|b| b.is_ascii_hexdigit()), "a manifest id is hex");
     let manifest = ask(&session, &http, reqwest::Method::GET, &format!("/manifests/v9/json/sources/{id}/options/supports_drm"), Vec::new()).await?;
     let info = serde_json::json!({
         "uri": uri, "title": title, "manifest": serde_json::from_slice::<serde_json::Value>(&manifest)?,

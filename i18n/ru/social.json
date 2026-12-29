@@ -42,5 +42,8 @@
   "Send": "Отправить",
   "Couldn't send the message": "Не удалось отправить сообщение",
   "Couldn't load the messages": "Не удалось загрузить сообщения",
+  "Couldn't load your Wrapped": "Не удалось загрузить итоги года",
+  "Spotify Wrapped": "Итоги года в Spotify",
+  "Previous": "Назад",
   "Back": "Назад"
 }
