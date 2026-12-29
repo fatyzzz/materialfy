@@ -79,6 +79,10 @@ public:
   Q_INVOKABLE void haptic();
   /// Клип Spotify на своём экране (ClipActivity); resume — потом играть песню дальше
   Q_INVOKABLE void openClip(const QString& page, bool resume);
+  /// Видео внутри «Итогов года»: WebView поверх окна. Что сделал человек, приходит как mediaCommand "story:…"
+  Q_INVOKABLE void openStory(const QString& page, bool muted);
+  Q_INVOKABLE void muteStory(bool muted);
+  Q_INVOKABLE void closeStory();
   /// Картинка из кэша — в галерею и в системное окно «Поделиться»
   Q_INVOKABLE void shareImage(const QString& path);
   // Конец журнала приложения (MATERIALFY_LOG_FILE) — в системное окно «Поделиться» (Telegram, почта, буфер)

@@ -21,17 +21,10 @@ public final class ClipActivity extends Activity
     private static final long CLOSE_WAIT_MS = 1500;
     private WebView web;
 
-    @Override
-    protected void onCreate(Bundle state)
+    /** WebView, который открывает только эту страницу и пускает к ней только Widevine. Заголовок страницы — её слова нам. */
+    static WebView player(Activity activity, String page, java.util.function.Consumer<String> titles)
     {
-        super.onCreate(state);
-        final String page = getIntent().getStringExtra(PAGE);
-        if (page == null || !page.startsWith("http://127.0.0.1:")) {
-            finish();
-            return;
-        }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        web = new WebView(this);
+        WebView web = new WebView(activity);
         web.setBackgroundColor(Color.BLACK);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -54,10 +47,7 @@ public final class ClipActivity extends Activity
             @Override
             public void onReceivedTitle(WebView view, String title)
             {
-                if ("end".equals(title))
-                    finish();
-                else if ("tall".equals(title))
-                    setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                titles.accept(title);
             }
 
             @Override
@@ -71,6 +61,25 @@ public final class ClipActivity extends Activity
                     }
                 request.deny();
             }
+        });
+        return web;
+    }
+
+    @Override
+    protected void onCreate(Bundle state)
+    {
+        super.onCreate(state);
+        final String page = getIntent().getStringExtra(PAGE);
+        if (page == null || !page.startsWith("http://127.0.0.1:")) {
+            finish();
+            return;
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        web = player(this, page, title -> {
+            if ("end".equals(title))
+                finish();
+            else if ("tall".equals(title))
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
         });
         setContentView(web);
         if (android.os.Build.VERSION.SDK_INT >= 30) {

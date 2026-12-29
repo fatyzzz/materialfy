@@ -59,6 +59,7 @@ public class MaterialfyActivity extends QtActivity
     protected void onResume()
     {
         super.onResume();
+        MobileBridge.showStory(true);
         if (Build.VERSION.SDK_INT >= 33) {
             OnBackInvokedCallback callback = MaterialfyActivity::sendBack;
             backCallback = callback;
@@ -71,6 +72,7 @@ public class MaterialfyActivity extends QtActivity
     protected void onPause()
     {
         unregisterBack();
+        MobileBridge.showStory(false);
         super.onPause();
     }
 

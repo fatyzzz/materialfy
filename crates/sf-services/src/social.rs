@@ -324,17 +324,40 @@ impl SocialService {
             return;
         }
         self.spawn(|me| async move {
-            let result = match me.wait_session().await {
-                Some(session) => me.post(&session, wrapped::PATH, wrapped::request()).await,
-                None => Err(not_ready()),
+            let (result, counter) = match me.wait_session().await {
+                Some(session) => tokio::join!(
+                    me.post(&session, wrapped::PATH, wrapped::request()),
+                    async { me.post(&session, wrapped::COUNTER_PATH, Vec::new()).await.ok() }
+                ),
+                None => (Err(not_ready()), None),
             };
-            let pages = result.and_then(|body| wrapped::parse(&body).ok_or_else(|| mf_i18n::t("Couldn't load your Wrapped")));
+            let mut pages = result.and_then(|body| wrapped::parse(&body).ok_or_else(|| mf_i18n::t("Couldn't load your Wrapped")));
+            if let Ok(pages) = &mut pages {
+                wrapped::with_counter(pages, counter.as_deref());
+            }
             me.snapshot.send_modify(|s| {
                 s.wrapped_loading = false;
                 match pages {
                     Ok(pages) => (s.wrapped, s.wrapped_loaded) = (Arc::new(pages), true),
                     Err(error) => s.wrapped_error = error,
                 }
+            });
+        });
+    }
+
+    /// The number of people who opened their Wrapped moves on: ask again.
+    pub fn refresh_wrapped_counter(&self) {
+        self.spawn(|me| async move {
+            let Some(session) = me.session() else { return };
+            let Ok(body) = me.post(&session, wrapped::COUNTER_PATH, Vec::new()).await else { return };
+            me.snapshot.send_if_modified(|s| {
+                let mut pages = (*s.wrapped).clone();
+                wrapped::with_counter(&mut pages, Some(&body));
+                let changed = pages != *s.wrapped;
+                if changed {
+                    s.wrapped = Arc::new(pages);
+                }
+                changed
             });
         });
     }

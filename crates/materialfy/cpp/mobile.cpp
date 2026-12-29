@@ -471,6 +471,48 @@ MobileShell::openClip(const QString& page, bool resume)
 }
 
 void
+MobileShell::openStory(const QString& page, bool muted)
+{
+#if defined(Q_OS_ANDROID)
+  QNativeInterface::QAndroidApplication::runOnAndroidMainThread([page, muted] {
+    QJniObject::callStaticMethod<void>(
+      BRIDGE, "openStory", "(Ljava/lang/String;Z)V", jstr(page).object(), static_cast<jboolean>(muted));
+    QJniEnvironment env;
+    env.checkAndClearExceptions();
+  });
+#else
+  Q_UNUSED(page)
+  Q_UNUSED(muted)
+#endif
+}
+
+void
+MobileShell::muteStory(bool muted)
+{
+#if defined(Q_OS_ANDROID)
+  QNativeInterface::QAndroidApplication::runOnAndroidMainThread([muted] {
+    QJniObject::callStaticMethod<void>(BRIDGE, "muteStory", "(Z)V", static_cast<jboolean>(muted));
+    QJniEnvironment env;
+    env.checkAndClearExceptions();
+  });
+#else
+  Q_UNUSED(muted)
+#endif
+}
+
+void
+MobileShell::closeStory()
+{
+#if defined(Q_OS_ANDROID)
+  QNativeInterface::QAndroidApplication::runOnAndroidMainThread([] {
+    QJniObject::callStaticMethod<void>(BRIDGE, "closeStory", "()V");
+    QJniEnvironment env;
+    env.checkAndClearExceptions();
+  });
+#endif
+}
+
+void
 MobileShell::shareImage(const QString& path)
 {
 #if defined(Q_OS_ANDROID)

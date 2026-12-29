@@ -1,6 +1,6 @@
 #version 440
 // Фон историй «Итогов года»: размытые неоновые полосы на тёмном зерне. Рисуется формулой, картинок нет.
-// style: 0 дуги, 1 волны, 2 кольца, 3 лепестки, 4 дымка, 5 планета, 6 полёт
+// style: 0 дуги, 1 волны, 2 кольца, 3 лепестки, 4 дымка, 5 планета, 6 полёт, 7 дуги и шар
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
@@ -25,7 +25,7 @@ float wave(float x) { return 0.5 + 0.5 * cos(6.2831 * x); }
 float field(vec2 p) {
     float t = time;
     // p: середина экрана — 0, высота — от -1 до 1
-    if (style < 0.5) {
+    if (style < 0.5 || style > 6.5) {
         float d = length(vec2(p.x * 0.62, 1.32 - abs(p.y)));
         return wave(d * 3.1 + t * 0.12) * smoothstep(1.15, 0.12, d);
     }
@@ -65,8 +65,17 @@ float field(vec2 p) {
 void main() {
     vec2 p = (qt_TexCoord0 * 2.0 - 1.0) * vec2(aspect, 1.0);
     // под текстом посередине темно
-    float open = smoothstep(0.55, 1.05, max(aspect < 1.0 ? 0.0 : abs(p.x) / min(aspect, 1.1), abs(p.y)));
+    float open = smoothstep(0.3, 0.78, max(aspect < 1.0 ? 0.0 : abs(p.x) / min(aspect, 1.1), abs(p.y)));
     float f = clamp(field(p), 0.0, 1.0) * mix(0.12, 1.0, open);
+    if (style > 6.5) {
+        // шар с материками крутится за числом
+        float r = length(p) / 0.27;
+        if (r < 1.0) {
+            float z = sqrt(1.0 - r * r);
+            vec2 q = vec2(atan(p.x / 0.27, z) + time * 0.25, p.y / 0.27);
+            f = max(f, 0.06 + 0.2 * smoothstep(0.48, 0.56, noise(q * 2.6 + 5.0)) * (0.35 + 0.65 * z));
+        }
+    }
     vec3 dark = vec3(0.12);
     vec3 c = mix(dark, low.rgb, smoothstep(0.05, 0.35, f));
     c = mix(c, mid.rgb, smoothstep(0.35, 0.62, f));

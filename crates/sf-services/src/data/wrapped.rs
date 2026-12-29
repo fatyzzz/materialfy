@@ -5,6 +5,8 @@ use serde::Serialize;
 use super::wire;
 
 pub const PATH: &str = "/watch-feed-view/v1/feed";
+/// How many people have opened their Wrapped; the request is empty.
+pub const COUNTER_PATH: &str = "/campaigns-service/spotify.wrapped.v1.WrappedLiveCounterService/GetCounter";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,8 +42,9 @@ pub struct WrappedSong {
 }
 
 /// One story. `kind` says how it is shown:
-/// message | count (`count` runs up to its value) | list | hero (one picture) | carousel (`items` one by one) |
-/// facts | video (`video` is a manifest id) | summary (`items` are cards to share).
+/// message | count (`count` runs up to its value, `steps` are what is said on the way) | live (`count` goes on to
+/// `count_to` in `seconds`) | list | hero (one picture) | carousel (`items` one by one) |
+/// cards (`items` come out of a pack one by one, `hints` are its captions) | facts | video (`video` is a manifest id) | summary (`items` are cards to share).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WrappedPage {
@@ -54,6 +57,12 @@ pub struct WrappedPage {
     pub big: String,
     pub text: String,
     pub count: i64,
+    pub count_to: i64,
+    pub seconds: i64,
+    /// remarks while the number grows, each with its colour
+    pub steps: Vec<WrappedFact>,
+    /// tear, flip, next card, name of the pack, its numbers
+    pub hints: Vec<String>,
     pub cover: String,
     pub video: String,
     pub items: Vec<WrappedItem>,
@@ -134,6 +143,7 @@ fn artist_card(card: &[u8]) -> WrappedItem {
     all.extend(facts(&wire::at(card, &[21]), &[1, 2, 3, 4, 5, 6], 1, 2));
     WrappedItem {
         label: wire::text(card, &[12, 2]),
+        subtitle: phrase(card, 14),
         title: wire::text(card, &[1]),
         cover: wire::text(card, &[3, 1]),
         uri: wire::text(card, &[26]),
@@ -178,14 +188,16 @@ fn page(story: &[u8]) -> Vec<WrappedPage> {
     } else if let Some(p) = find(42) {
         WrappedPage { title: phrase(&p, 2), ..base }
     } else if let Some(p) = find(29) {
-        // the live counter of everyone's Wrapped is another service: the story's other text instead
-        WrappedPage { title: phrase(&p, 6), ..base }
+        // the number comes from another service (see `with_counter`); without it, the story's other text
+        WrappedPage { title: phrase(&p, 6), text: phrase(&p, 3), kind: "live".into(), ..base }
     } else if let Some(p) = find(18) {
         let last = wire::at(&p, &[2]);
         WrappedPage { kind: "hero".into(), title: phrase(&last, 2), big: phrase(&last, 3), text: phrase(&last, 1), cover: wire::text(&p, &[3, 1]), ..base }
     } else if let Some(p) = find(21) {
         let count = wire::number(&p, 1);
-        WrappedPage { kind: "count".into(), title: phrase(&p, 2), big: grouped(count, super::home_feed::locale()), count, text: phrase(&p, 4), ..base }
+        let step = |s: &Vec<u8>| WrappedFact { name: phrase(s, 2), value: accent(s) };
+        let steps = wire::all(&p, 3).iter().map(step).filter(|s| !s.name.is_empty()).collect();
+        WrappedPage { kind: "count".into(), title: phrase(&p, 2), big: grouped(count, super::home_feed::locale()), count, steps, text: phrase(&p, 4), ..base }
     } else if let Some(p) = find(30) {
         let age = wire::text(&p, &[8]);
         let years = age.rsplit(' ').next().filter(|n| n.parse::<u8>().is_ok()).unwrap_or_default().to_owned();
@@ -197,7 +209,14 @@ fn page(story: &[u8]) -> Vec<WrappedPage> {
         WrappedPage { title: phrase(&p, 1), big: phrase(&p, 2), text: phrase(&p, 3), ..base }
     } else if let Some(p) = find(14) {
         let entry = wire::at(&p, &[3]);
-        WrappedPage { kind: "hero".into(), title: phrase(&entry, 1), big: phrase(&entry, 2), text: format!("{}\n{}", phrase(&entry, 3), phrase(&entry, 4)), cover: wire::text(&entry, &[5, 1]), ..base }
+        // the first place is announced in words, not as "No. 1"
+        let title = Some(phrase(&p, 5)).filter(|t| !t.is_empty()).unwrap_or_else(|| phrase(&entry, 1));
+        // a song shown with its video has its cover only among the pictures of the animation, by its place
+        let place: usize = phrase(&entry, 1).chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(1);
+        let name = if place > 1 { format!("contender{}/playlistCover", place - 1) } else { "topSong/playlistCover".into() };
+        let picture = || wire::all(&wire::at(&p, &[2]), 3).iter().find(|i| wire::text(i, &[1]) == name).map(|i| wire::text(i, &[2, 7])).unwrap_or_default();
+        let cover = Some(wire::text(&entry, &[5, 1])).filter(|url| !url.is_empty()).unwrap_or_else(picture);
+        WrappedPage { kind: "hero".into(), title, big: phrase(&entry, 2), text: format!("{}\n{}", phrase(&entry, 3), phrase(&entry, 4)), cover, ..base }
     } else if let Some(p) = find(22) {
         let track = |m: &[u8]| WrappedItem { song: song(&wire::at(m, &[5])), ..entry(phrase(m, 3), phrase(m, 4), wire::text(m, &[2, 1]), wire::text(m, &[5, 7, 3])) };
         WrappedPage { kind: "list".into(), title: phrase(&p, 1), items: list(&p, 2, track), ..base }
@@ -224,7 +243,8 @@ fn page(story: &[u8]) -> Vec<WrappedPage> {
         let mut items = list(&p, 3, artist_card);
         // from the fifth to the first
         items.reverse();
-        WrappedPage { kind: "carousel".into(), title: phrase(&p, 7), text: phrase(&p, 8), items, ..base }
+        let hints = vec![[phrase(&p, 1), phrase(&p, 2)].join("\n"), phrase(&p, 9), phrase(&p, 10), wire::text(&p, &[4, 3]), wire::text(&p, &[4, 4])];
+        WrappedPage { kind: "cards".into(), title: phrase(&p, 7), big: wire::text(&card, &[3]), text: phrase(&p, 8), items, hints, ..base }
     } else if let Some(p) = find(17) {
         let artist = |a: &[u8]| entry(wire::text(a, &[1]), format!("{} {}", wire::text(a, &[4, 1]), wire::text(a, &[4, 2])).trim().into(), wire::text(a, &[3, 1]), wire::text(a, &[26]));
         WrappedPage { kind: "list".into(), title: phrase(&p, 1), items: list(&p, 2, artist), ..base }
@@ -254,6 +274,19 @@ fn page(story: &[u8]) -> Vec<WrappedPage> {
         return Vec::new();
     };
     vec![page]
+}
+
+/// Puts everyone's counter on its page. Without an answer that page stays a plain message.
+pub fn with_counter(pages: &mut [WrappedPage], counter: Option<&[u8]>) {
+    for page in pages.iter_mut().filter(|page| page.kind == "live") {
+        let read = |field| counter.map_or(0, |body| wire::number(body, field));
+        (page.count, page.count_to, page.seconds) = (read(1), read(2).max(read(1)), read(3).max(1));
+        if page.count > 0 {
+            page.title = String::new();
+        } else {
+            (page.kind, page.text) = ("message".into(), String::new());
+        }
+    }
 }
 
 /// None — stories came, but none of them in a form known here.
@@ -321,6 +354,25 @@ mod tests {
         let page = parse(&feed(16, story)).unwrap().remove(0);
         assert_eq!(page.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["second", "first"]);
         assert_eq!(page.items[0].facts, [WrappedFact { name: "TOP FAN".into(), value: "0.1%".into() }]);
+    }
+
+    #[test]
+    fn the_counter_is_a_number_or_a_plain_message() {
+        let story = wire::encode(|out| {
+            out.write_bytes(3, &plain("people saw theirs"))?;
+            out.write_bytes(6, &plain("Your Wrapped is here."))
+        });
+        let mut pages = parse(&feed(29, story)).unwrap();
+        let mut without = pages.clone();
+        let answer = wire::encode(|out| {
+            out.write_int64(1, 348_382_843)?;
+            out.write_int64(2, 348_382_992)?;
+            out.write_int64(3, 30)
+        });
+        with_counter(&mut pages, Some(&answer));
+        assert_eq!((pages[0].kind.as_str(), pages[0].count, pages[0].count_to, pages[0].seconds), ("live", 348_382_843, 348_382_992, 30));
+        with_counter(&mut without, None);
+        assert_eq!((without[0].kind.as_str(), without[0].title.as_str(), without[0].text.as_str()), ("message", "Your Wrapped is here.", ""));
     }
 
     /// WRAPPED_FEED=file: what a real answer turns into.

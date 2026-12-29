@@ -21,12 +21,6 @@ Item {
             Player.togglePlay()
         Catalog.openClip(url, title)
     }
-    // видео без своей песни (привет от исполнителя в итогах года); запасного адреса в браузере у него нет
-    function watchManifest(id, title) {
-        _url = ""
-        _asked = true
-        Catalog.openClip("manifest:" + id, title)
-    }
     function close() {
         _asked = false
         page.setSource("")

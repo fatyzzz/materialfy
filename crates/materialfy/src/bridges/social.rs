@@ -87,6 +87,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadWrapped"]
         fn load_wrapped(self: &Social);
+        /// Ask again how many people have opened their Wrapped.
+        #[qinvokable]
+        #[cxx_name = "refreshWrappedCounter"]
+        fn refresh_wrapped_counter(self: &Social);
         /// Loop a 30-second piece behind a Wrapped story; "" stops it.
         #[qinvokable]
         #[cxx_name = "playPreview"]
@@ -159,6 +163,10 @@ impl qobject::Social {
 
     fn load_wrapped(&self) {
         ctx().services.social.load_wrapped();
+    }
+
+    fn refresh_wrapped_counter(&self) {
+        ctx().services.social.refresh_wrapped_counter();
     }
 
     fn play_preview(&self, url: &QString) {

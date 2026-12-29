@@ -43,7 +43,7 @@ pub async fn serve(session: Session, http: reqwest::Client, uri: &str, title: &s
     anyhow::ensure!(id.bytes().all(|b| b.is_ascii_hexdigit()), "a manifest id is hex");
     let manifest = ask(&session, &http, reqwest::Method::GET, &format!("/manifests/v9/json/sources/{id}/options/supports_drm"), Vec::new()).await?;
     let info = serde_json::json!({
-        "uri": uri, "title": title, "manifest": serde_json::from_slice::<serde_json::Value>(&manifest)?,
+        "uri": uri, "title": title, "story": uri.starts_with(BARE), "manifest": serde_json::from_slice::<serde_json::Value>(&manifest)?,
         "close": mf_i18n::t("Close"), "play": mf_i18n::t("Play"), "failed": mf_i18n::t("Couldn't play the video"),
     });
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -124,7 +124,8 @@ impl Clip {
 
     /// What was watched counts as listened, like the songs do.
     fn report(&self, ms_played: u32) {
-        if ms_played < 1000 || !play_report::enabled() {
+        // an artist's message is not a song
+        if ms_played < 1000 || self.uri.starts_with(BARE) || !play_report::enabled() {
             return;
         }
         let ended_ms = jiff::Timestamp::now().as_millisecond();

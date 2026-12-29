@@ -1,5 +1,5 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>clip</title>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>clip</title>
 <style>
 html,body{margin:0;height:100%;background:#000;color:#fff;font:500 16px/1.4 Roboto,"Noto Sans",sans-serif;overflow:hidden;user-select:none;-webkit-tap-highlight-color:transparent}
 video{position:absolute;width:100%;height:100%;object-fit:contain}
@@ -10,7 +10,13 @@ video{position:absolute;width:100%;height:100%;object-fit:contain}
 button{border:0;border-radius:24px;min-width:48px;height:48px;background:rgba(255,255,255,.18);color:#fff;margin-left:12px;padding:0 14px}button:focus{outline:3px solid #fff}
 svg{width:24px;height:24px;fill:#fff;display:block}
 #msg{position:absolute;left:10%;right:10%;top:45%;text-align:center;font-size:20px}
+/* a story of Wrapped: the whole screen, a thin bar below, everything hides while a finger is held */
+.story #ui{display:none}.story.tall video{object-fit:cover}
+#story{display:none}.story #story{display:block;transition:opacity .2s}.hold #story{opacity:0}
+#thin{position:absolute;left:22px;right:22px;bottom:calc(44px + var(--below,0px));height:4px;border-radius:2px;background:rgba(0,0,0,.35);overflow:hidden}#thin i{display:block;height:100%;width:0;background:#fff}
+#story button{display:none;position:absolute;top:calc(12px + var(--above,0px));width:48px;padding:0;margin:0;background:rgba(0,0,0,.35)}.touch #story button{display:flex;align-items:center;justify-content:center}#back{left:12px}#sound{right:12px}
 </style></head><body><video id="v" playsinline></video><div id="msg"></div>
+<div id="story"><div id="thin"><i></i></div><button id="back"><svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg></button><button id="sound"><svg viewBox="0 0 24 24"><path/></svg></button></div>
 <div id="ui"><div id="row"><div id="name"></div><span id="time"></span>
 <button id="play"><svg viewBox="0 0 24 24"><path/></svg></button><button id="close"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></div>
 <div id="bar"><div><i></i></div></div></div>
@@ -31,17 +37,22 @@ const load = (url, body) => new Promise((done, fail) => {
 });
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-let info = {}, watched = 0, last = 0, ended = false;
+let info = {}, watched = 0, last = 0, ended = false, told = 0;
+
+// a word to the app; the number makes every title a new one
+function tell(what) { document.title = 'story:' + what + ':' + ++told; }
 
 function leave() {
   if (ended) return;
   ended = true; v.pause();
+  if (info.story) return tell('end');
   const x = new XMLHttpRequest(); x.open('POST', 'end'); x.onloadend = () => { document.title = 'end'; }; x.send(String(Math.round(watched * 1000)));
 }
-function fail(e) { console.log('clip: ' + e); $('msg').textContent = info.failed || 'Video unavailable'; $('ui').className = ''; }
+function fail(e) { console.log('clip: ' + e); if (info.story) return tell('failed'); $('msg').textContent = info.failed || 'Video unavailable'; $('ui').className = ''; }
 
 const start = run(function* () {
   info = JSON.parse(new TextDecoder().decode(yield load('info')));
+  if (info.story) story();
   $('name').textContent = info.title; $('close').setAttribute('aria-label', info.close); $('play').setAttribute('aria-label', info.play);
   const m = info.manifest, c = m.contents[0], tall = Math.max(480, Math.min(1080, Math.min(screen.height, screen.width) * (window.devicePixelRatio || 1)));
   const type = p => p.mime_type + '; codecs="' + (p.video_codec || p.audio_codec) + '"';
@@ -104,12 +115,12 @@ const clock = s => Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-
 v.onplay = v.onpause = () => { $('play').querySelector('path').setAttribute('d', v.paused ? PLAY : STOP); show(); };
 v.ontimeupdate = () => {
   const t = v.currentTime; if (t > last && t - last < 2) watched += t - last; last = t;
-  $('time').textContent = clock(t) + ' / ' + clock(v.duration || 0); $('bar').querySelector('i').style.width = 100 * t / (v.duration || 1) + '%';
+  $('time').textContent = clock(t) + ' / ' + clock(v.duration || 0); for (const id of ['bar', 'thin']) $(id).querySelector('i').style.width = 100 * t / (v.duration || 1) + '%';
   // the last segment may be a little shorter than announced
   if (v.duration && t > v.duration - .4) leave();
 };
 // the phone turns its screen for a vertical video
-v.onloadedmetadata = () => { if (v.videoHeight > v.videoWidth) document.title = 'tall'; };
+v.onloadedmetadata = () => { if (v.videoHeight > v.videoWidth && !info.story) document.title = 'tall'; };
 v.onended = leave; v.onerror = () => fail(v.error && v.error.message);
 $('play').onclick = toggle; $('close').onclick = leave; v.onclick = show; document.onmousemove = show;
 $('bar').onclick = e => { const r = $('bar').getBoundingClientRect(); seek((e.clientX - r.left) / r.width * v.duration); };
@@ -120,5 +131,31 @@ document.onkeydown = e => {
   else return show();
   e.preventDefault();
 };
+
+const LOUD = 'M3 9v6h4l5 5V4L7 9zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z', QUIET = 'M3 9v6h4l5 5V4L7 9zm18.5.9L20.1 8.5 17.5 11.1 14.9 8.5 13.5 9.900 16.1 12.5 13.5 15.1 14.9 16.5 17.5 13.9 20.1 16.5 21.5 15.1 18.9 12.5z';
+function mute(on) { v.muted = on; $('sound').querySelector('path').setAttribute('d', on ? QUIET : LOUD); }
+function story() {
+  const page = document.body.classList, fit = () => page.toggle('tall', innerHeight > innerWidth);
+  page.add('story'); if ('ontouchstart' in window) page.add('touch');
+  // "#above,below,muted": the bars of the system and the sound the story already had
+  const [above, below, quiet] = location.hash.slice(1).split(',');
+  document.body.style.setProperty('--above', (above || 0) + 'px'); document.body.style.setProperty('--below', (below || 0) + 'px');
+  fit(); onresize = fit; mute(quiet === '1');
+  $('back').setAttribute('aria-label', info.close); $('back').onclick = () => tell('close'); $('sound').onclick = () => tell('mute');
+  v.onplaying = () => { v.onplaying = null; tell('ready'); };
+  v.onclick = null; let from = null, held = false, holding, turned = 0;
+  v.onpointerdown = e => { from = e.clientY; held = false; holding = setTimeout(() => { held = true; page.add('hold'); }, 350); };
+  v.onpointerup = v.onpointercancel = e => {
+    clearTimeout(holding); page.remove('hold'); if (from === null) return;
+    const moved = e.clientY - from; from = null;
+    if (Math.abs(moved) > 48) tell(moved < 0 ? 'next' : 'prev'); else if (!held && e.type === 'pointerup') tell('next');
+  };
+  v.style.touchAction = 'none';
+  onwheel = e => { turned += e.deltaY; if (Math.abs(turned) > 90) { tell(turned > 0 ? 'next' : 'prev'); turned = -1e9; } };
+  document.onkeydown = e => {
+    const what = { 27: 'close', 38: 'prev', 33: 'prev', 37: 'prev', 40: 'next', 34: 'next', 39: 'next', 32: 'next', 13: 'next', 77: 'mute' }[e.keyCode];
+    if (what) { tell(what); e.preventDefault(); }
+  };
+}
 show(); start().catch(fail);
 </script></body></html>
