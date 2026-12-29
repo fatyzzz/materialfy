@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds for ARM and makes both .ipk in dist/: the app and the one that shows the videos (needs WEBOS_SDK and Rust with the armv7-unknown-linux-gnueabi target).
+# Builds for ARM and makes the .ipk in dist/ (needs WEBOS_SDK and Rust with the armv7-unknown-linux-gnueabi target).
 set -eu
 cd "$(dirname "$0")/.."
 : "${WEBOS_SDK:?set WEBOS_SDK to the folder arm-webos-linux-gnueabi_sdk-buildroot}"
@@ -64,8 +64,3 @@ cp webos/appinfo.json webos/icon.png webos/largeIcon.png dist/app/
 # fallback for a TV without SDL2; webOS 4 uses its own even with this one here
 cp -L "$libraries/libSDL2-2.0.so.0" dist/app/lib/
 make_ipk "$id" arm dist/app
-
-# shows the videos: the TV's video protection only exists for web apps
-cp -r webos/clip dist/app
-cp webos/icon.png webos/largeIcon.png dist/app/
-make_ipk "$id.clip" all dist/app

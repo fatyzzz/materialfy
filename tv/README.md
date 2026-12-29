@@ -12,9 +12,9 @@ written for has 641 MB of RAM). It has its own workspace in this folder, so the 
 - Canvas, a spinning cover that follows the beat, Smart Shuffle with its suggestions marked in the queue.
 - Spotify's DJ, with its voice on or off, and a 3 to 12 second crossfade.
 - Friends: what they are listening to, and Spotify messages with ready replies or the song that is playing. Jam: the TV shows a QR and whoever scans it joins the queue.
-- "Watch the video" plays the song's video. On LG it opens on top of the app without leaving it (a second package of ours shows it, with no icon), and the music continues where it stopped. On Android and Linux it opens the official Spotify app.
+- "Watch the video" plays the song's video. On LG and Android it opens the official Spotify app, on Linux the browser.
 - If the TV closes the app for lack of memory, it comes back playing where it was.
-- It can report plays to Spotify (off by default). Spotify does not add them to the weekly minutes yet. Wrapped opens full screen from the account screen.
+- Wrapped opens full screen from the account screen.
 - Playlist folders, new playlists that start with the song, and Don't recommend, which only applies to this TV.
 - Moves the music to a phone or a computer and back. While another device plays, the TV shows and controls it.
 - Editable queue, like, follow, save, add to a playlist, radio and a sleep timer.
@@ -53,7 +53,7 @@ On Android the music pauses when the app leaves the foreground.
 ## Installing
 
 **LG, without root.** Create an account at <https://webostv.developer.lge.com>, install "Developer Mode" from the TV's store, turn on
-"Dev Mode Status" and "Key Server", and install both `.ipk` files with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases).
+"Dev Mode Status" and "Key Server", and install the `.ipk` file with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases).
 Developer mode expires and LG then removes the apps installed through it, so press "Extend" now and then. If the app opens and
 closes, the log is in `/tmp/materialfy-tv.log`.
 

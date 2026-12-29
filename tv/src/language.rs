@@ -185,8 +185,6 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("No chats yet. Start one in the phone app", "Nenhuma conversa ainda. Comece uma pelo app do celular", "Чатов пока нет. Начните чат в приложении на телефоне"),
     ("No messages that can be shown here", "Nenhuma mensagem que dê pra mostrar aqui", "Нет сообщений, которые можно показать здесь"),
     ("Didn't load. OK tries again", "Não carregou. OK tenta de novo", "Не загрузилось. OK попробует снова"),
-    ("Report plays to Spotify", "Contar no Spotify", "Учитывать в Spotify"),
-    ("Tells Spotify what played here. It doesn't add that to your weekly minutes yet", "Avisa o Spotify do que tocou aqui. Ele ainda não soma isso nos minutos da semana", "Сообщает Spotify, что играло здесь. В минуты недели он это пока не добавляет"),
     ("When off, Spotify's DJ only picks the songs", "Desligada, o DJ do Spotify só escolhe as músicas", "Если выключить, DJ Spotify будет только подбирать песни"),
     ("Podcasts have no lyrics", "Podcast não tem letra", "У подкастов нет текста"),
     ("Could not load the lyrics", "Não deu pra carregar a letra", "Не удалось загрузить текст"),

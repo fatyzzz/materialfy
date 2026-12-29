@@ -1,27 +1,11 @@
-//! The song's video. Spotify's videos are protected: on LG a web app of ours opens them; on Android and Linux, Spotify does.
+//! The song's video. Only Spotify plays it: its app on LG and Android, the browser on Linux.
 use std::sync::Mutex;
-#[cfg(webos)]
-use std::sync::atomic::Ordering::Relaxed;
 
 use librespot_core::{Session, SpotifyUri};
 use librespot_protocol::extension_kind::ExtensionKind;
 
 use crate::app_data::AppData;
 use crate::proto::text;
-
-#[cfg(any(webos, test))]
-#[cfg_attr(not(webos), allow(dead_code))]
-pub mod returned;
-#[cfg(any(webos, test))]
-#[cfg_attr(not(webos), allow(dead_code))]
-mod serve;
-
-/// The video's window is on top, and the TV keeps us alive behind it.
-pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The video has a picture. It goes under every window of the TV, so ours has to turn transparent.
-pub static HAS_PICTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// uri of the video that ended and how much was watched, in ms.
-pub static WATCHED: Mutex<Option<(String, u32)>> = Mutex::new(None);
 
 /// uri of the video, empty when the song has none.
 pub async fn look_up(session: &Session, uri: &str) -> String {
@@ -37,31 +21,9 @@ fn load_from(body: &[u8]) -> String {
     Some(text(body, &[1, 1])).filter(|uri| uri.starts_with("spotify:track:")).unwrap_or_default()
 }
 
-/// From asking for the pause until the speaker goes quiet.
+/// In LG's official Spotify app. The TV closes this one by itself.
 #[cfg(webos)]
-const QUIET_DOWN: std::time::Duration = std::time::Duration::from_millis(600);
-
-/// Shows the video in a window of ours on top of this app, with the TV's own video protection. If it isn't installed, in LG's official
-/// Spotify app, and then the TV closes this app by itself and the music comes back when it reopens.
-#[cfg(webos)]
-pub async fn open(session: &Session, app_data: &Mutex<AppData>, uri: String, title: String) {
-    let ours = match serve::open(session, &uri, &title).await {
-        Ok(page) => {
-            // LG takes the audio output for the video: whoever is still writing to it hangs forever
-            HAS_PICTURE.store(false, Relaxed);
-            OPEN.store(true, Relaxed);
-            tokio::time::sleep(QUIET_DOWN).await;
-            launch(serde_json::json!({ "id": "org.materialfy.tv.clip", "params": { "page": page, "back": "org.materialfy.tv", "video": uri } })).await
-        }
-        Err(e) => {
-            log::warn!("video: {e:#}");
-            false
-        }
-    };
-    if ours {
-        return;
-    }
-    OPEN.store(false, Relaxed);
+pub async fn open(_: &Session, app_data: &Mutex<AppData>, uri: String, _: String) {
     if !launch(serde_json::json!({ "id": "spotify-beehive", "params": { "contentTarget": uri } })).await {
         app_data.lock().unwrap().notice = Some("Couldn't open the video");
     }

@@ -226,13 +226,6 @@ impl Painter {
         }
     }
 
-    /// A fully transparent window: the video shows, as the TV draws it underneath.
-    pub fn vanish(&mut self) {
-        self.screen.set_draw_color(sdl2::pixels::Color::RGBA(0, 0, 0, 0));
-        self.screen.clear();
-        self.screen.present();
-    }
-
     /// Throws away what was on the GPU; everything is rebuilt when it shows up again.
     pub fn forget(&mut self) {
         self.texts.clear();

@@ -15,7 +15,6 @@ pub enum Item {
     KeepPlaying,
     Crossfade,
     DjVoice,
-    CountOnSpotify,
     LyricsSize,
     LyricsStyle,
     LyricsStrength,
@@ -45,7 +44,7 @@ pub struct OptionSpec {
 
 const YES_NO: &[(&str, &str)] = &[("yes", "On"), ("no", "Off")];
 
-pub const OPTIONS: [OptionSpec; 19] = [
+pub const OPTIONS: [OptionSpec; 18] = [
     OptionSpec {
         item: Item::Quality,
         cache_key: "quality",
@@ -95,16 +94,6 @@ pub const OPTIONS: [OptionSpec; 19] = [
         detail: "When off, Spotify's DJ only picks the songs",
         options: YES_NO,
         fallback_value: 0,
-    },
-    OptionSpec {
-        item: Item::CountOnSpotify,
-        cache_key: "count_plays",
-        group: "Sound",
-        icon: icon::EQUALIZER,
-        title: "Report plays to Spotify",
-        detail: "Tells Spotify what played here. It doesn't add that to your weekly minutes yet",
-        options: YES_NO,
-        fallback_value: 1,
     },
     OptionSpec {
         item: Item::LyricsSize,

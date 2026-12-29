@@ -222,7 +222,7 @@ fn read_page(story: &[u8]) -> Vec<Page> {
     } else if let Some(p) = find_card(31) {
         Page { title: em(&p, 2), text: em(&p, 4), ..base }
     } else {
-        // the artist's video is protected and stays for the phone and the PC
+        // the artist's video is protected and stays in Spotify's app
         return Vec::new();
     };
     vec![page]
