@@ -14,7 +14,7 @@ ColumnLayout {
     readonly property var stats: { void Library.historyRevision; return Library.listeningStats(days) }
     readonly property var dayList: stats.days ?? []
     readonly property int peak: Math.max(1, ...dayList.map(d => d.seconds))
-    readonly property var ranges: ["SHORT_TERM", "MEDIUM_TERM", "LONG_TERM"]
+    readonly property var ranges: ["SHORT_TERM", "MID_TERM", "LONG_TERM"]
     property string range: "SHORT_TERM"
     readonly property var account: Library.accountTop ?? {}
     readonly property bool fromSpotify: account.ok === true && account.range === range

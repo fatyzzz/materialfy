@@ -310,7 +310,7 @@ impl HomeService {
         route::account_session(&self.auth.api(), &self.player)
     }
 
-    /// Топ аккаунта за период ("SHORT_TERM" — 4 недели, "MEDIUM_TERM" — 6 месяцев, "LONG_TERM" — год), как
+    /// Топ аккаунта за период ("SHORT_TERM" — 4 недели, "MID_TERM" — 6 месяцев, "LONG_TERM" — год), как
     /// статистика в телефоне: GraphQL через сессию, без неё или при сбое — Web API.
     pub async fn account_top(&self, time_range: &str, limit: u32) -> Result<(Vec<ArtistItem>, Vec<TrackItem>), String> {
         let api = self.auth.api();
@@ -327,7 +327,8 @@ impl HomeService {
                 Err(_) => tracing::debug!("account top via session: timeout"),
             }
         }
-        let range = time_range.to_lowercase();
+        // Web API зовёт те же полгода иначе
+        let range = time_range.to_lowercase().replace("mid_term", "medium_term");
         let read = async {
             let client = api.client_for(Operation::UserData).await?;
             let artists = client.top_artists(&range, limit).await?;
