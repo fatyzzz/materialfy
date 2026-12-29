@@ -81,15 +81,6 @@
                 android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
         </activity>
 
-        <!-- клип Spotify; назад — через onBackPressed, странице нужно успеть попрощаться -->
-        <activity
-            android:name="org.materialfy.ClipActivity"
-            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
-            android:screenOrientation="sensorLandscape"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
-            android:enableOnBackInvokedCallback="false"
-            android:exported="false" />
-
         <service
             android:name="org.materialfy.PlaybackService"
             android:exported="false"

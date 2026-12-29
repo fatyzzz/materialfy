@@ -9,7 +9,6 @@
 
 pub mod auth;
 pub mod catalog;
-pub mod clip;
 pub mod cover_fallback;
 /// внутреннее «services-core»
 pub mod data;

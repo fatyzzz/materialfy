@@ -44,7 +44,7 @@ pub struct WrappedSong {
 /// One story. `kind` says how it is shown:
 /// message | count (`count` runs up to its value, `steps` are what is said on the way) | live (`count` goes on to
 /// `count_to` in `seconds`) | list | hero (one picture) | carousel (`items` one by one) |
-/// cards (`items` come out of a pack one by one, `hints` are its captions) | facts | video (`video` is a manifest id) | summary (`items` are cards to share).
+/// cards (`items` come out of a pack one by one, `hints` are its captions) | facts | summary (`items` are cards to share).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WrappedPage {
@@ -64,7 +64,6 @@ pub struct WrappedPage {
     /// tear, flip, next card, name of the pack, its numbers
     pub hints: Vec<String>,
     pub cover: String,
-    pub video: String,
     pub items: Vec<WrappedItem>,
     pub facts: Vec<WrappedFact>,
     pub song: WrappedSong,
@@ -181,8 +180,9 @@ fn page(story: &[u8]) -> Vec<WrappedPage> {
         WrappedPage { title: phrase(&p, 1), text: phrase(&p, 2), ..base }
     } else if let Some(p) = old(5) {
         WrappedPage { kind: "hero".into(), title: phrase(&p, 1), cover: wire::text(&p, &[2, 1]), ..base }
-    } else if let Some(p) = old(7) {
-        WrappedPage { kind: "video".into(), title: wire::text(&card, &[3]), video: wire::text(&p, &[1, 1, 2]), ..base }
+    } else if old(7).is_some() {
+        // the artist's message is a protected video and stays in Spotify's app
+        return Vec::new();
     } else if let Some(p) = old(11) {
         WrappedPage { kind: "summary".into(), title: wire::text(&card, &[3]), items: list(&p, 2, summary_card), ..base }
     } else if let Some(p) = find(42) {

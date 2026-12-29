@@ -2,7 +2,6 @@
 // Команды из уведомления и MediaSession уходят в нативный код через onMediaCommand.
 package org.materialfy;
 
-import android.webkit.WebView;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -47,80 +46,6 @@ public final class MobileBridge
         } catch (UnsatisfiedLinkError e) {
             android.util.Log.w("materialfy", "media command before the app started: " + command);
         }
-    }
-
-    // Клип на своём экране; resume — после него песня играет дальше
-    public static void openClip(Context context, String page, boolean resume)
-    {
-        Activity current = activity.get();
-        Intent intent = new Intent(current != null ? current : context, ClipActivity.class)
-                            .putExtra(ClipActivity.PAGE, page)
-                            .putExtra(ClipActivity.RESUME, resume);
-        if (current == null)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        (current != null ? current : context).startActivity(intent);
-    }
-
-    // Видео внутри «Итогов года»: WebView поверх окна Qt, в той же активности
-    private static WebView story;
-    private static int storyLeaves;                     // куда уезжает: -1 вверх, 1 вниз, 0 тает
-
-    public static void openStory(String page, boolean muted)
-    {
-        Activity current = activity.get();
-        if (current == null || !page.startsWith("http://127.0.0.1:"))
-            return;
-        closeStory();
-        storyLeaves = 0;
-        final WebView web = ClipActivity.player(current, page, title -> {
-            if (story == null || !title.startsWith("story:"))
-                return;
-            String what = title.split(":")[1];
-            if ("ready".equals(what)) {
-                story.animate().alpha(1).setDuration(200);
-                return;
-            }
-            storyLeaves = "next".equals(what) || "end".equals(what) ? -1 : "prev".equals(what) ? 1 : 0;
-            send("story:" + what, 0);
-        });
-        web.setAlpha(0);
-        web.setKeepScreenOn(true);
-        android.view.View window = current.getWindow().getDecorView();
-        float density = current.getResources().getDisplayMetrics().density;
-        int above = 0, below = 0;
-        if (window.getRootWindowInsets() != null) {
-            above = Math.round(window.getRootWindowInsets().getSystemWindowInsetTop() / density);
-            below = Math.round(window.getRootWindowInsets().getSystemWindowInsetBottom() / density);
-        }
-        story = web;
-        current.addContentView(web, new android.view.ViewGroup.LayoutParams(-1, -1));
-        web.loadUrl(page + "#" + above + "," + below + "," + (muted ? 1 : 0));
-    }
-
-    public static void muteStory(boolean muted)
-    {
-        if (story != null)
-            story.evaluateJavascript("mute(" + muted + ")", null);
-    }
-
-    public static void closeStory()
-    {
-        final WebView web = story;
-        if (web == null)
-            return;
-        story = null;
-        web.evaluateJavascript("ended = true; v.pause()", null);
-        web.animate().translationY(storyLeaves * web.getHeight()).alpha(storyLeaves == 0 ? 0 : 1).setDuration(storyLeaves == 0 ? 200 : 420).withEndAction(() -> {
-            ((android.view.ViewGroup) web.getParent()).removeView(web);
-            web.destroy();
-        });
-    }
-
-    // Приложение свернули: видео ждёт
-    static void showStory(boolean shown)
-    {
-        if (story != null)
-            story.evaluateJavascript(shown ? "v.play()" : "v.pause()", null);
     }
 
     static void attach(Activity a)

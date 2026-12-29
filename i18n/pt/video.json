@@ -1,5 +1,4 @@
 {
-  "Couldn't play the video": "Não deu pra tocar o vídeo",
   "Couldn't save the picture": "Não deu pra salvar a imagem",
   "Couldn't switch between video and audio": "Não foi possível alternar entre vídeo e áudio",
   "Mute": "Silenciar",
@@ -7,7 +6,6 @@
   "This device didn't offer the video, so the song keeps playing": "Este dispositivo não ofereceu o vídeo, então a música continua",
   "Unmute": "Ativar som",
   "Video": "Vídeo",
-  "Watch here": "Assistir aqui",
   "Watch in the browser": "Assistir no navegador",
   "Watch on {0}": "Assistir em {0}"
 }

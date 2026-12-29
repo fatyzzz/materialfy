@@ -25,7 +25,7 @@ Item {
                   : kind === "carousel" && card > 0 ? items[card - 1]?.song : null
         return (own?.url ?? "") !== "" ? own : (page.song ?? {})
     }
-    readonly property int length: kind === "count" ? ((page.steps ?? []).length > 0 ? 7500 : 3200) : kind === "video" || kind === "cards" ? 0 : 3000
+    readonly property int length: kind === "count" ? ((page.steps ?? []).length > 0 ? 7500 : 3200) : kind === "cards" ? 0 : 3000
     property real clock: 0                              // мс от начала вступления
     readonly property bool settled: clock >= length
 
@@ -48,48 +48,14 @@ Item {
         return true
     }
 
-    onActiveChanged: active ? _start() : _stop()
+    onActiveChanged: if (active) _start()
     Component.onCompleted: if (active) _start()
-    Component.onDestruction: _stop()
     function _start() {
         if (instant) clock = length
         else if (clock === 0) intro.start()
         if (kind === "live") Social.refreshWrappedCounter()
-        if (kind === "video") { _videoAsked = true; Catalog.openClip("manifest:" + page.video, page.title) }
-    }
-    function _stop() {
-        if (_videoAsked) {
-            _videoAsked = false
-            film.source = ""
-            if (Theme.mobile) MobileShell.closeStory()
-        }
     }
     NumberAnimation { id: intro; target: root; property: "clock"; from: 0; to: root.length; duration: root.length }
-
-    // ---- привет от исполнителя: на телефоне WebView поверх окна, на компьютере QtWebEngine ----
-    property bool _videoAsked: false
-    property bool videoFailed: false
-    onMutedChanged: if (_videoAsked) { if (Theme.mobile) MobileShell.muteStory(muted); else if (film.item) film.item.mute(muted) }
-    function _told(what) {
-        if (!_videoAsked) return
-        if (what === "next" || what === "end") next()
-        else if (what === "prev") previous()
-        else if (what === "close") closed()
-        else if (what === "mute") muteAsked()
-        else if (what === "failed") { _stop(); videoFailed = true }
-    }
-    Connections {
-        target: root._videoAsked ? Catalog : null
-        function onClipReady(address, error) {
-            if (address === "") root._told("failed")
-            else if (Theme.mobile) MobileShell.openStory(address, root.muted)
-            else film.setSource("ClipPage.qml", { url: address, story: true, muted: root.muted })
-        }
-    }
-    Connections {
-        target: Theme.mobile && root._videoAsked ? MobileShell : null
-        function onMediaCommand(command) { if (command.startsWith("story:")) root._told(command.slice(6)) }
-    }
 
     readonly property int glow: {
         if (kind === "live") return 7
@@ -108,10 +74,9 @@ Item {
         id: canvas
         anchors.fill: parent
 
-        Rectangle { anchors.fill: parent; color: root.kind === "video" ? "black" : "#1F1F1F" }
+        Rectangle { anchors.fill: parent; color: "#1F1F1F" }
         ShaderEffect {
             id: backdrop
-            visible: root.kind !== "video"
             anchors.fill: parent
             opacity: root.length === 0 ? 1 : root.shown(0)
             property real time: 0
@@ -122,7 +87,7 @@ Item {
             property color high: root.glowColors[2]
             fragmentShader: "shaders/wrappedglow.frag.qsb"
             // медленному свечению хватает 30 кадров, батарее легче
-            Timer { interval: 33; repeat: true; running: root.active && !root.instant && backdrop.visible; onTriggered: backdrop.time += 0.033 }
+            Timer { interval: 33; repeat: true; running: root.active && !root.instant; onTriggered: backdrop.time += 0.033 }
         }
 
         component Line: Label {
@@ -498,20 +463,6 @@ Item {
 
     property string _piece: root.kind === "list" ? (root.items[0]?.song?.url ?? "") : ""
 
-    Loader { id: film; anchors.fill: parent; onStatusChanged: if (status === Loader.Error) root._told("failed") }
-    Connections { target: film.item; ignoreUnknownSignals: true; function onTold(what) { root._told(what) } }
-    LoadingIndicator { anchors.centerIn: parent; visible: root._videoAsked && film.status !== Loader.Ready }
-    Label {
-        anchors.centerIn: parent
-        width: parent.width - 64
-        visible: root.videoFailed
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        text: I18n.t("Couldn't play the video")
-        type: "titleLarge"
-        color: root.accent
-    }
-
     // ---- низ ----
     Row {
         visible: side.visible && side.count > 1
@@ -537,7 +488,7 @@ Item {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16; bottomMargin: 20 + Theme.safeBottom }
         height: 56
         visible: opacity > 0
-        opacity: root.settled && !root.locked && !(root.kind === "video" && !root.videoFailed) ? 1 : 0
+        opacity: root.settled && !root.locked ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 300 } }
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
@@ -550,7 +501,7 @@ Item {
         }
         Rectangle {
             id: pill
-            visible: root.kind !== "message" && root.kind !== "live" && root.kind !== "carousel" && root.kind !== "video"
+            visible: root.kind !== "message" && root.kind !== "live" && root.kind !== "carousel"
             anchors.centerIn: parent
             width: pillText.implicitWidth + 48
             height: 48

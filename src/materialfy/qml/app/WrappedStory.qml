@@ -47,7 +47,7 @@ Item {
         if (to >= feed.count) return close()
         if (to >= 0) feed.currentIndex = to
     }
-    function _play() { Social.playPreview(open && !muted && current?.kind !== "video" ? (song.url ?? "") : "") }
+    function _play() { Social.playPreview(open && !muted ? (song.url ?? "") : "") }
     onMutedChanged: _play()
     onSongChanged: _play()
 
@@ -151,7 +151,6 @@ Item {
 
     // шапка: назад, что звучит, звук
     Item {
-        visible: root.current?.kind !== "video" || !Theme.mobile || (root.current?.videoFailed ?? false)
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12; topMargin: 12 + Theme.safeTop }
         height: 48
         Rectangle {
