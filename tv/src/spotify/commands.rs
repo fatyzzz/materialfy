@@ -138,6 +138,6 @@ pub(super) fn run_command(spirc: &Spirc, command: &PlayerCommand, now: &State) -
             spirc.set_position_ms(target_ms(now, *ms))
         }
         PlayerCommand::AddToQueue(uri) => spirc.add_to_queue(SpotifyUri::from_uri(uri)?),
-        PlayerCommand::Play { .. } | PlayerCommand::Fetch(_) | PlayerCommand::ShowDevices | PlayerCommand::MoveTo(_) | PlayerCommand::QueueChange(_) | PlayerCommand::Avoid(..) | PlayerCommand::Restart(_) | PlayerCommand::SignOut => Ok(()),
+        PlayerCommand::Play { .. } | PlayerCommand::Fetch(_) | PlayerCommand::ShowDevices | PlayerCommand::MoveTo(_) | PlayerCommand::QueueChange(_) | PlayerCommand::Avoid(..) | PlayerCommand::Restart(_) | PlayerCommand::WatchedVideo(..) | PlayerCommand::SignOut => Ok(()),
     }
 }

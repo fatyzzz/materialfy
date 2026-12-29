@@ -446,8 +446,7 @@ async fn clusters_tx(session: &Session, listen: &Listen, modes: Modes) -> Result
 }
 
 impl Listen {
-    /// The video just watched in the web app.
-    #[cfg(webos)]
+    /// The video that was just watched.
     pub fn from_video(uri: &str, seen_ms: u32) -> Self {
         let finished = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64;
         Self { uri: uri.to_owned(), context: String::new(), heard_ms: seen_ms, duration_ms: 0, started: finished - i64::from(seen_ms), finished, ran_on: false, to_the_end: false, whole: false }

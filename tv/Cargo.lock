@@ -1491,7 +1491,6 @@ dependencies = [
  "qrcode",
  "rand 0.9.5",
  "reqwest",
- "rsa",
  "sdl2",
  "serde_json",
  "sha1",

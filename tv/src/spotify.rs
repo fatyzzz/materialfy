@@ -86,6 +86,8 @@ pub enum PlayerCommand {
     Avoid(String, bool),
     /// setting that only applies to a new player; the song resumes from where it was
     Restart(Box<Settings>),
+    /// uri of the watched video and for how long, in ms
+    WatchedVideo(String, u32),
     /// forgets the saved account and goes back to the sign-in screen
     SignOut,
 }
@@ -599,7 +601,7 @@ impl House {
             log::warn!("didn't resume the song: {e}");
         }
         // the TV closed the app mid-song: wait to know whether another device took over meanwhile
-        let mut resume = resume::file().filter(|_| !resume::just_passing()).and_then(|a| resume::load_from(&a, &session.username()));
+        let mut resume = resume::file().and_then(|a| resume::load_from(&a, &session.username()));
         if let Some((before, Some(partial))) = &resume {
             play_count.resume_from(&before.uri, &before.context, before.duration_ms, *partial);
         }
@@ -608,12 +610,9 @@ impl House {
             // the session may drop and come back: what the video brought is good for one use
             static ARRIVED: std::sync::Once = std::sync::Once::new();
             ARRIVED.call_once(|| {
-                let seen = crate::video_clip::sealed::returned().seen.as_ref().filter(|(_, ms)| *ms >= 1000);
+                let seen = crate::video_clip::returned::seen().filter(|(_, ms)| *ms >= 1000);
                 if let Some(notice_text) = self.clusters_tx(&session, seen.map(|(video_clip, ms)| Listen::from_video(video_clip, *ms))) {
                     tokio::spawn(notice_text);
-                }
-                if let Some((video_clip, title)) = crate::video_clip::sealed::receive_key() {
-                    ask(Request::WatchVideo(video_clip, title));
                 }
             });
         }
@@ -734,6 +733,11 @@ impl House {
                         return Ok(Ending::Close);
                     }
                     Some(PlayerCommand::Fetch(request)) => ask(request),
+                    Some(PlayerCommand::WatchedVideo(video_clip, ms)) => {
+                        if let Some(notice_text) = self.clusters_tx(&session, (ms >= 1000).then(|| Listen::from_video(&video_clip, ms))) {
+                            tokio::spawn(notice_text);
+                        }
+                    }
                     Some(PlayerCommand::SignOut) => {
                         forget_resume();
                         self.count_the_last(&session, &mut play_count).await;

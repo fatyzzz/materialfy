@@ -24,6 +24,7 @@ mod screens;
 mod crossfade;
 mod preview;
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -290,6 +291,7 @@ fn run_loop() -> Result<()> {
     let mut gamepad = Gamepad::default();
     // the TV also asks to close when short on memory: then the music comes back by itself
     let mut person_closed = false;
+    let mut hidden = false;
     let mut watcher = memory::Watcher::new_value();
     'app: loop {
         let frame = Instant::now();
@@ -325,6 +327,31 @@ fn run_loop() -> Result<()> {
                     interface.forget_textures();
                 }
             }
+        }
+        // with the video on top nobody sees this app: it pauses, frees the memory the video needs and stays on its last picture.
+        // A key that gets here means the window is gone without telling.
+        if touched {
+            video_clip::OPEN.store(false, Relaxed);
+        }
+        if hidden != video_clip::OPEN.load(Relaxed) {
+            hidden = !hidden;
+            log::info!("video {}: {}", if hidden { "open" } else { "closed" }, memory::summary());
+            if hidden {
+                interface.yield_priority();
+                interface.drop_canvas();
+                images.drop_off_screen();
+                memory::give_back();
+            } else {
+                interface.resume();
+            }
+        }
+        if hidden {
+            if video_clip::HAS_PICTURE.load(Relaxed) {
+                painter.vanish();
+            }
+            // SAFETY: a null pointer is accepted and leaves the event in the queue
+            unsafe { sys::SDL_WaitEventTimeout(std::ptr::null_mut(), 100) };
+            continue;
         }
         let dt = before.elapsed().as_secs_f32().min(0.1);
         before = frame;

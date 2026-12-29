@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>clip</title>
 <style>
-html,body{margin:0;height:100%;background:#000;color:#fff;font:500 16px/1.4 Roboto,"Noto Sans",sans-serif;overflow:hidden;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;color:#fff;font:500 16px/1.4 Roboto,"Noto Sans",sans-serif;overflow:hidden;user-select:none;-webkit-tap-highlight-color:transparent}
 video{position:absolute;width:100%;height:100%;object-fit:contain}
 #ui{position:absolute;left:0;right:0;bottom:0;padding:64px 24px 24px;background:linear-gradient(transparent,rgba(0,0,0,.75));transition:opacity .25s}
 #ui.off{opacity:0;pointer-events:none}
@@ -16,7 +16,7 @@ svg{width:24px;height:24px;fill:#fff;display:block}
 <div id="bar"><div><i></i></div></div></div>
 <script>
 // Plays a Spotify music video with the TV's own Widevine. webOS 4 runs Chrome 53: no async/await.
-// The TV kills the native app when this one opens, so everything comes in the launch parameters, sealed with this page's key.
+// This is an overlay window: the native app stays alive under it and serves the manifest and the licence at params.page.
 const $ = id => document.getElementById(id), v = $('v');
 const params = JSON.parse(PalmSystem.launchParams || '{}');
 const run = g => function () {
@@ -26,9 +26,8 @@ const run = g => function () {
     step('next');
   });
 };
-const load = (url, body, head) => new Promise((done, fail) => {
+const load = (url, body) => new Promise((done, fail) => {
   const x = new XMLHttpRequest(); x.open(body ? 'POST' : 'GET', url); x.responseType = 'arraybuffer'; x.timeout = 20000;
-  for (const h in head || {}) x.setRequestHeader(h, head[h]);
   x.onload = () => x.status < 300 ? done(x.response) : fail(new Error('HTTP ' + x.status));
   x.onerror = x.ontimeout = () => fail(new Error('network')); x.send(body);
 });
@@ -36,36 +35,25 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 let info = {}, watched = 0, last = 0, ended = false;
 
-function back(what) {
-  ended = true;
-  const bridge = new PalmServiceBridge(); bridge.onservicecallback = () => window.close();
-  bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({ id: params.back, params: what }));
+// if the TV closed the native app meanwhile, it is opened again and told what was watched
+function leave() {
+  if (ended) return;
+  ended = true; v.pause();
+  const seen = Math.round(watched * 1000), x = new XMLHttpRequest();
+  x.open('POST', params.page + 'end'); x.timeout = 2000; x.onload = () => window.close();
+  x.onerror = x.ontimeout = () => {
+    const bridge = new PalmServiceBridge(); bridge.onservicecallback = () => window.close();
+    bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({ id: params.back, params: { watched: seen, video: params.video } }));
+  };
+  x.send(String(seen));
 }
-function leave() { if (!ended) { v.pause(); back({ watched: Math.round(watched * 1000), video: params.video }); } }
-
-const RSA = { name: 'RSA-OAEP', hash: 'SHA-1' };
-const unhex = text => Uint8Array.from(text.match(/../g), h => parseInt(h, 16));
-const hex = data => Array.from(new Uint8Array(data), b => ('0' + b.toString(16)).slice(-2)).join('');
-const unseal = run(function* () {
-  const key = yield crypto.subtle.importKey('jwk', JSON.parse(localStorage.secret), RSA, false, ['decrypt']);
-  const sealed = unhex(params.box), size = 256, parts = [];
-  for (let i = 0; i < sealed.length; i += size) parts.push(hex(yield crypto.subtle.decrypt(RSA, key, sealed.slice(i, i + size))));
-  return JSON.parse(new TextDecoder().decode(unhex(parts.join(''))));
-});
-// first time, or the key was lost: make one and let the native app call again
-const introduce = run(function* () {
-  const pair = yield crypto.subtle.generateKey(Object.assign({ modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, RSA), true, ['encrypt', 'decrypt']);
-  localStorage.secret = JSON.stringify(yield crypto.subtle.exportKey('jwk', pair.privateKey));
-  back({ invite: params.invite, key: hex(yield crypto.subtle.exportKey('spki', pair.publicKey)), video: params.video, title: params.title });
-});
 function fail(e) { console.log('clip: ' + e); $('msg').textContent = info.failed || 'Video unavailable'; $('ui').className = ''; }
 
 const start = run(function* () {
-  try { info = yield unseal(); } catch (e) { return introduce(); }
-  info.title = params.title;
-  const spotify = (path, body) => load(info.base + path, body, Object.assign({ Authorization: 'Bearer ' + info.token, 'client-token': info.client }, body && { 'Content-Type': 'application/octet-stream' }));
+  const app = (path, body) => load(params.page + path, body);
+  info = JSON.parse(new TextDecoder().decode(yield app('info')));
   $('name').textContent = info.title; $('close').setAttribute('aria-label', info.close); $('play').setAttribute('aria-label', info.play);
-  const m = JSON.parse(new TextDecoder().decode(yield spotify('/manifests/v9/json/sources/' + info.manifest + '/options/supports_drm'))), c = m.contents[0], tall = Math.max(480, Math.min(1080, Math.min(screen.height, screen.width) * (window.devicePixelRatio || 1)));
+  const m = info.manifest, c = m.contents[0], tall = Math.max(480, Math.min(1080, Math.min(screen.height, screen.width) * (window.devicePixelRatio || 1)));
   const type = p => p.mime_type + '; codecs="' + (p.video_codec || p.audio_codec) + '"';
   // Wrapped's message from an artist is not protected
   const lock = (c.encryption_infos || []).filter(e => e.key_system === 'widevine')[0];
@@ -78,10 +66,10 @@ const start = run(function* () {
     const access = yield navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'],
       videoCapabilities: [{ contentType: type(videos[videos.length - 1]) }], audioCapabilities: [{ contentType: type(audio) }] }]);
     const keys = yield access.createMediaKeys();
-    yield keys.setServerCertificate(yield spotify('/widevine-license/v1/application-certificate'));
+    yield keys.setServerCertificate(yield app('certificate'));
     yield v.setMediaKeys(keys);
     const drm = keys.createSession();
-    drm.addEventListener('message', e => spotify('/widevine-license/v1/video/license', e.message).then(l => drm.update(l)).catch(fail));
+    drm.addEventListener('message', e => app('license', e.message).then(l => drm.update(l)).catch(fail));
     yield drm.generateRequest('cenc', bytes(lock.encryption_data));
   }
 
@@ -120,7 +108,7 @@ const start = run(function* () {
 
 const PLAY = 'M8 5v14l11-7z', STOP = 'M6 5h4v14H6zm8 0h4v14h-4z';
 let hide;
-function show() { $('ui').className = ''; clearTimeout(hide); hide = setTimeout(() => { if (!v.paused) $('ui').className = 'off'; }, 3000); }
+function show() { if (v.onplaying) return; $('ui').className = ''; clearTimeout(hide); hide = setTimeout(() => { if (!v.paused) $('ui').className = 'off'; }, 3000); }
 function toggle() { v.paused ? v.play() : v.pause(); show(); }
 function seek(to) { v.currentTime = Math.max(0, Math.min((v.duration || 0) - 1, to)); show(); }
 const clock = s => Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2);
@@ -131,6 +119,8 @@ v.ontimeupdate = () => {
   // the last segment may be a little shorter than announced
   if (v.duration && t > v.duration - .4) leave();
 };
+// until the first frame the app stays on the screen; then it turns transparent, as the TV draws video under every window
+v.onplaying = () => { v.onplaying = null; const x = new XMLHttpRequest(); x.open('POST', params.page + 'playing'); x.send(); show(); };
 v.onended = leave; v.onerror = () => fail(v.error && v.error.message);
 $('play').onclick = toggle; $('close').onclick = leave; v.onclick = show; document.onmousemove = show;
 $('bar').onclick = e => { const r = $('bar').getBoundingClientRect(); seek((e.clientX - r.left) / r.width * v.duration); };
@@ -142,5 +132,5 @@ document.onkeydown = e => {
   else return show();
   e.preventDefault();
 };
-show(); start().catch(fail);
+$('ui').className = 'off'; start().catch(fail);
 </script></body></html>

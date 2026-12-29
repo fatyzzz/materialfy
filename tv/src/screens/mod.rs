@@ -137,6 +137,8 @@ enum SleepTimer {
 
 pub struct Interface {
     tx: UnboundedSender<PlayerCommand>,
+    /// paused only while the video plays
+    yielded: bool,
     state: Arc<Mutex<State>>,
     app_data: Arc<Mutex<AppData>>,
     clock: Clock,
@@ -194,6 +196,7 @@ impl Interface {
         let now = Instant::now();
         Self {
             tx,
+            yielded: false,
             state,
             app_data,
             clock,
@@ -281,6 +284,25 @@ impl Interface {
     /// Short on memory: no video until the song changes.
     pub fn drop_canvas(&mut self) {
         self.playing.drop_canvas();
+    }
+
+    /// The video is about to play on top: the TV has a single audio output.
+    pub fn yield_priority(&mut self) {
+        self.yielded = self.state.lock().unwrap().playing;
+        if self.yielded {
+            self.send(PlayerCommand::PlayPause);
+        }
+    }
+
+    /// The video is over: the music comes back, if we were the ones playing.
+    pub fn resume(&mut self) {
+        if let Some((video_clip, ms)) = crate::video_clip::WATCHED.lock().unwrap().take() {
+            self.send(PlayerCommand::WatchedVideo(video_clip, ms));
+        }
+        if std::mem::take(&mut self.yielded) && !self.state.lock().unwrap().playing {
+            self.send(PlayerCommand::PlayPause);
+        }
+        self.notice = None;
     }
 
     fn send(&self, command: PlayerCommand) {

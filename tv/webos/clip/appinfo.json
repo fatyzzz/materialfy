@@ -8,5 +8,6 @@
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "visible": false,
-  "disableBackHistoryAPI": true
+  "disableBackHistoryAPI": true,
+  "defaultWindowType": "overlay"
 }

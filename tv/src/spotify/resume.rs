@@ -4,7 +4,7 @@ use super::*;
 /// Longer than this and it was the person who closed it. Coming back from a video, allow the time to watch one.
 fn valid_for_ms() -> i64 {
     #[cfg(webos)]
-    if crate::video_clip::sealed::returned().seen.is_some() {
+    if crate::video_clip::returned::seen().is_some() {
         return 3_600_000;
     }
     120_000
@@ -17,14 +17,6 @@ pub(super) fn file() -> Option<PathBuf> {
 
 fn now() -> i64 {
     std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64
-}
-
-/// Opened only to swap keys with the video app: it is about to open again, and the song's position stays for the real return.
-pub(super) fn just_passing() -> bool {
-    #[cfg(webos)]
-    return crate::video_clip::sealed::returned().just_passing();
-    #[cfg(not(webos))]
-    false
 }
 
 pub(super) fn store_result(file: &Path, state: &State, counted: Option<(i64, u32)>) {
