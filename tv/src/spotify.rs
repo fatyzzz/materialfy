@@ -13,7 +13,7 @@ use librespot_core::error::ErrorKind;
 use librespot_core::{Session, SpotifyUri, authentication::Credentials};
 use librespot_discovery::Discovery;
 use librespot_metadata::audio::UniqueFields;
-use librespot_playback::config::{PlaybackReport, PlayerConfig};
+use librespot_playback::config::{Bitrate, PlaybackReport, PlayerConfig};
 use librespot_playback::mixer::{Mixer, MixerConfig, softmixer::SoftMixer};
 use librespot_playback::player::{Player, PlayerEvent};
 use librespot_protocol::connect::Cluster;
@@ -23,8 +23,9 @@ use sha1::{Digest, Sha1};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
+use crate::play_count::{self, PlayCount, Modes, Listen};
 use crate::settings::{Settings, Item, write_file};
-use crate::app_data::{self, AppData, Source, Request};
+use crate::app_data::{self, AppData, Source, JamChange, Request};
 use crate::sign_in::{self, Qr};
 use crate::output::{Clock, SdlOutput};
 
@@ -32,13 +33,16 @@ mod shuffle;
 mod devices;
 mod commands;
 mod listening;
+mod avoided;
 mod stops;
+mod resume;
 use shuffle::*;
 pub use shuffle::enhanced;
 pub use devices::Device;
 use devices::{Incoming, remote_body, target_ms};
 use commands::*;
 use listening::Listening;
+use avoided::Avoided;
 use stops::Stops;
 
 pub const NAME: &str = "Materialfy TV";
@@ -78,6 +82,8 @@ pub enum PlayerCommand {
     /// id of the device that will take over
     MoveTo(String),
     QueueChange(QueueChange),
+    /// true: this song doesn't come up by itself on this TV anymore
+    Avoid(String, bool),
     /// setting that only applies to a new player; the song resumes from where it was
     Restart(Box<Settings>),
     /// forgets the saved account and goes back to the sign-in screen
@@ -486,7 +492,7 @@ impl House {
                     Some(PlayerCommand::SignOut) => return Waited::Leave,
                     Some(PlayerCommand::Restart(new_ones)) => self.change_settings(*new_ones).await,
                     // screens ask for data on their own; the notice is only for buttons
-                    Some(PlayerCommand::Fetch(Request::SetSaved(..) | Request::AddToList(..) | Request::RemoveFromList(..))) => self.no_internet(),
+                    Some(PlayerCommand::Fetch(Request::SetSaved(..) | Request::AddToList(..) | Request::RemoveFromList(..) | Request::CreatePlaylist(..) | Request::Jam(JamChange::Start | JamChange::Leave))) => self.no_internet(),
                     Some(PlayerCommand::Fetch(request)) => app_data::without_session(&self.app_data, request),
                     Some(_) => self.no_internet(),
                 },
@@ -548,6 +554,7 @@ impl House {
             bitrate: self.settings.quality(),
             normalisation: self.settings.is_on(Item::Normalize),
             playback_report: Some(report.clone()),
+            narration: self.clock.dj_voice(),
             ..Default::default()
         };
         let clock = self.clock.clone();
@@ -583,10 +590,32 @@ impl House {
         let (mut elsewhere, mut played_here_at, mut incoming) = (Cluster::default(), None::<Instant>, None::<Incoming>);
         let mut listening = Listening::load_from(self.folder.as_deref(), &session.username());
         listening.show_in(&mut self.state.lock().unwrap());
+        let mut play_count = PlayCount::default();
+        let mut avoided = Avoided::load_from(self.folder.as_deref());
+        self.app_data.lock().unwrap().avoided = avoided.all_uris();
         if let Some(photo) = resume.take()
             && let Err(e) = spirc.restore_playback(photo)
         {
             log::warn!("didn't resume the song: {e}");
+        }
+        // the TV closed the app mid-song: wait to know whether another device took over meanwhile
+        let mut resume = resume::file().filter(|_| !resume::just_passing()).and_then(|a| resume::load_from(&a, &session.username()));
+        if let Some((before, Some(partial))) = &resume {
+            play_count.resume_from(&before.uri, &before.context, before.duration_ms, *partial);
+        }
+        #[cfg(webos)]
+        {
+            // the session may drop and come back: what the video brought is good for one use
+            static ARRIVED: std::sync::Once = std::sync::Once::new();
+            ARRIVED.call_once(|| {
+                let seen = crate::video_clip::sealed::returned().seen.as_ref().filter(|(_, ms)| *ms >= 1000);
+                if let Some(notice_text) = self.clusters_tx(&session, seen.map(|(video_clip, ms)| Listen::from_video(video_clip, *ms))) {
+                    tokio::spawn(notice_text);
+                }
+                if let Some((video_clip, title)) = crate::video_clip::sealed::receive_key() {
+                    ask(Request::WatchVideo(video_clip, title));
+                }
+            });
         }
         let mut cleaning = false;
         let mut note = tokio::time::interval_at(tokio::time::Instant::now() + NOTE_EVERY, NOTE_EVERY);
@@ -595,7 +624,10 @@ impl House {
         tokio::pin!(task);
         loop {
             tokio::select! {
-                () = &mut task => return Ok(Ending::Dropped(spirc.disconnected_playback())),
+                () = &mut task => {
+                    self.count_the_last(&session, &mut play_count).await;
+                    return Ok(Ending::Dropped(spirc.disconnected_playback()));
+                }
                 Some(event) = events.recv() => {
                     if matches!(event, PlayerEvent::Paused { .. } | PlayerEvent::TrackChanged { .. }) {
                         self.note_stop();
@@ -604,6 +636,16 @@ impl House {
                         && let Some(right_position) = incoming.take().and_then(|t| t.correct(&track_id.to_uri(), *position_ms))
                     {
                         let _ = spirc.set_position_ms(right_position);
+                    }
+                    if let PlayerEvent::TrackChanged { audio_item } = &event
+                        && avoided.seek(&audio_item.uri)
+                        && let Err(e) = spirc.next()
+                    {
+                        log::warn!("avoided song not skipped: {e}");
+                    }
+                    let listen = play_count.apply(&event, &self.state.lock().unwrap().context);
+                    if let Some(notice_text) = self.clusters_tx(&session, listen) {
+                        tokio::spawn(notice_text);
                     }
                     let mut state = self.state.lock().unwrap();
                     if matches!(event, PlayerEvent::Loading { .. } | PlayerEvent::TrackChanged { .. } | PlayerEvent::Playing { .. }) {
@@ -615,12 +657,34 @@ impl House {
                             state.publish(ours);
                         }
                     }
+                    let stopped_at = matches!(event, PlayerEvent::Paused { .. } | PlayerEvent::Stopped { .. });
+                    let started = matches!(event, PlayerEvent::Playing { .. });
                     // the TV stopped because another device took over: the screen is already the other's
                     if state.remote.is_none() {
                         state.apply(event);
                     }
+                    drop(state);
+                    if stopped_at {
+                        forget_resume();
+                    } else if started {
+                        self.store_resume(play_count.partial());
+                    }
                 }
                 Some(cluster) = clusters.recv() => {
+                    if let Some((before, _)) = resume.take()
+                        && played_here_at.is_none()
+                    {
+                        let playing = &cluster.player_state;
+                        let la = !cluster.active_device_id.is_empty() && cluster.active_device_id != self.id;
+                        if la && playing.is_playing && !playing.is_paused {
+                            self.count_the_last(&session, &mut play_count).await;
+                        } else {
+                            log::info!("resuming where the TV closed it: {} s", before.position_now / 1000);
+                            if let Err(e) = take_over(&spirc, &PlayerCommand::PlayPause, &before) {
+                                log::warn!("didn't resume: {e}");
+                            }
+                        }
+                    }
                     // may be a late update, from before the TV took over: ask again in a moment
                     if played_here_at.is_some_and(|at| at.elapsed() < TAKEOVER) && cluster.active_device_id != self.id {
                         tokio::spawn(devices::ask_cluster_later(session.clone(), clusters_tx.clone()));
@@ -634,8 +698,11 @@ impl House {
                 }
                 _ = note.tick() => if self.plays_here() {
                     self.note_stop();
+                    self.store_resume(play_count.partial());
                     listening.listened(NOTE_EVERY);
-                    listening.show_in(&mut self.state.lock().unwrap());
+                    let mut state = self.state.lock().unwrap();
+                    listening.show_in(&mut state);
+                    play_count.fix_context(&state.uri, &state.context);
                 },
                 Ok(()) = published.changed() => {
                     let Some(new_value) = published.borrow_and_update().clone() else { continue };
@@ -659,25 +726,47 @@ impl House {
                 command = self.commands.recv() => match command {
                     None => {
                         self.note_stop();
+                        // this part was already counted: whoever resumes counts only the rest
+                        self.store_resume(None);
+                        self.count_the_last(&session, &mut play_count).await;
                         let _ = spirc.shutdown();
                         let _ = tokio::time::timeout(Duration::from_secs(2), &mut task).await;
                         return Ok(Ending::Close);
                     }
                     Some(PlayerCommand::Fetch(request)) => ask(request),
                     Some(PlayerCommand::SignOut) => {
+                        forget_resume();
+                        self.count_the_last(&session, &mut play_count).await;
                         let _ = spirc.shutdown();
                         let _ = tokio::time::timeout(Duration::from_secs(3), &mut task).await;
                         return Ok(Ending::Leave);
                     }
                     Some(PlayerCommand::Restart(new_ones)) => {
+                        self.count_the_last(&session, &mut play_count).await;
                         // dropping on purpose is what makes librespot keep the song, the position and the queue
                         session.shutdown();
                         let _ = tokio::time::timeout(Duration::from_secs(4), &mut task).await;
                         self.change_settings(*new_ones).await;
                         return Ok(Ending::Restart(spirc.disconnected_playback()));
                     }
+                    Some(PlayerCommand::Avoid(uri, yes)) => {
+                        avoided.set_position(&uri, yes);
+                        {
+                            let mut app_data = self.app_data.lock().unwrap();
+                            app_data.avoided = avoided.all_uris();
+                            app_data.notice = Some(if yes { "It won't come up on this TV anymore" } else { "Back to playing normally" });
+                        }
+                        if yes && self.plays_here() && self.state.lock().unwrap().uri == uri {
+                            self.clock.cut_short();
+                            let _ = spirc.next();
+                        }
+                    }
                     Some(PlayerCommand::QueueChange(change)) => {
                         let queue = self.state.lock().unwrap().queue.clone();
+                        if let QueueChange::PlayNow(i) = change {
+                            self.clock.cut_short();
+                            avoided.choose(queue.get(i).map_or("", |f| &f.uri));
+                        }
                         let remote = self.state.lock().unwrap().remote.is_some();
                         let (body, who) = if remote {
                             (queue_command(&elsewhere.player_state, &queue, change), elsewhere.active_device_id.clone())
@@ -688,6 +777,8 @@ impl House {
                     }
                     Some(PlayerCommand::Play { context, track, shuffle }) => {
                         incoming = None;
+                        self.clock.cut_short();
+                        avoided.choose(track.as_deref().unwrap_or(&context));
                         let repeat_mode = self.state.lock().unwrap().repeat_mode == RepeatMode::All;
                         let modes = Options { shuffle, repeat: repeat_mode, repeat_track: false };
                         let (spirc, source, stops) = (spirc.clone(), source.clone(), self.stops.clone());
@@ -716,6 +807,9 @@ impl House {
                             self.send_to_other(&session, &command, &now, elsewhere.active_device_id.clone());
                             continue;
                         }
+                        if matches!(command, PlayerCommand::NextTrack | PlayerCommand::Previous | PlayerCommand::Seek(_)) {
+                            self.clock.cut_short();
+                        }
                         // stopped on another device and nobody kept the song: the TV takes over from where it was
                         let orphan = published.borrow().is_none() && !now.uri.is_empty();
                         let done = match command {
@@ -738,6 +832,7 @@ impl House {
                     if new.username.as_deref() == Some(session.username().as_str()) && !session.is_invalid() {
                         continue;
                     }
+                    self.count_the_last(&session, &mut play_count).await;
                     let _ = spirc.shutdown();
                     let _ = tokio::time::timeout(Duration::from_secs(3), &mut task).await;
                     return Ok(Ending::OtherAccount(new));
@@ -751,6 +846,38 @@ impl House {
         state.playing && state.remote.is_none()
     }
 
+    /// The report ready to send; None if nothing ended or if it is turned off.
+    fn clusters_tx(&self, session: &Session, listen: Option<Listen>) -> Option<impl Future<Output = ()> + Send + use<>> {
+        let listen = listen.filter(|_| self.settings.is_on(Item::CountOnSpotify))?;
+        let state = self.state.lock().unwrap();
+        let modes = Modes {
+            kbps: match self.settings.quality() {
+                Bitrate::Bitrate96 => 96,
+                Bitrate::Bitrate160 => 160,
+                Bitrate::Bitrate320 => 320,
+            },
+            shuffle: state.shuffle,
+            repeat_one: state.repeat_mode == RepeatMode::One,
+            repeat_all: state.repeat_mode == RepeatMode::All,
+        };
+        Some(play_count::notify(session.clone(), listen, modes))
+    }
+
+    /// Before leaving or switching accounts: the song in progress counts too, on the account that heard it.
+    async fn count_the_last(&self, session: &Session, play_count: &mut PlayCount) {
+        if let Some(notice_text) = self.clusters_tx(session, play_count.close(false)) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), notice_text).await;
+        }
+    }
+
+    fn store_resume(&self, counted: Option<(i64, u32)>) {
+        if let Some(file) = resume::file()
+            && self.plays_here()
+        {
+            resume::store_result(&file, &self.state.lock().unwrap(), counted);
+        }
+    }
+
     fn note_stop(&self) {
         let (uri, position, duration, remote) = {
             let state = self.state.lock().unwrap();
@@ -759,6 +886,13 @@ impl House {
         if remote.is_none() && uri.starts_with("spotify:episode:") && position > 0 {
             self.stops.lock().unwrap().note(&uri, position, duration);
         }
+    }
+}
+
+/// Stopped or closed because the person wanted to: if it opens again, it stays quiet.
+pub fn forget_resume() {
+    if let Some(file) = resume::file() {
+        let _ = std::fs::remove_file(file);
     }
 }
 

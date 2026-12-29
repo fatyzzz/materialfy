@@ -4,7 +4,7 @@ use sdl2::rect::Rect;
 
 use super::pieces::{Stage, rect_of, grow, time_text};
 use super::theme::{DIM_TEXT, TEXT, mix};
-use super::playing::{LIKE, PlayingFocus, PLAY_PAUSE};
+use super::playing::{VIDEO_CLIP, LIKE, PlayingFocus, PLAY_PAUSE};
 use super::{Hit, Interface, MARGIN_X, MARGIN_Y, Pace, SleepTimer, SHORT_SCREEN};
 use crate::drawing::{Weight, with_alpha, icon};
 use crate::language::t;
@@ -37,6 +37,11 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// How far cover and name go down to sit in the middle of the height when the controls leave.
+    pub fn space_below(&self, height: i32) -> i32 {
+        ((height - self.cover - 22 - self.name) / 2 - MARGIN_Y).max(0)
+    }
+
     pub fn new(width: i32, height: i32) -> Self {
         let short_screen = height < SHORT_SCREEN;
         let (button, play_card, extra, gap) = if short_screen { (60, 80, 56, 10) } else { (86, 112, 70, 16) };
@@ -73,12 +78,14 @@ impl Interface {
             (icon::QUEUE, !self.playing.cover_only && self.playing.queue_visible, "Queue"),
             (icon::DEVICE, state.remote.is_some(), "Devices"),
             (icon::MORE, false, "More options"),
+            (icon::VIDEO_CLIP, false, "Watch the video"),
         ];
+        let how_many = if self.has_video(&state.uri) { buttons.len() } else { VIDEO_CLIP };
         let middle = x + layout.column / 2;
         let transport = 4 * (layout.button + layout.gap) + layout.play_card;
-        let extras = 5 * layout.extra + 4 * layout.gap;
+        let extras = (how_many - LIKE) as i32 * (layout.extra + layout.gap) - layout.gap;
         let mut xb = middle - transport / 2;
-        for (i, (symbol, is_on, name)) in buttons.into_iter().enumerate() {
+        for (i, (symbol, is_on, name)) in buttons.into_iter().take(how_many).enumerate() {
             if i == LIKE {
                 xb = middle - extras / 2;
             }
@@ -191,7 +198,7 @@ impl Interface {
     }
 }
 
-/// Extras button below each transport button: five and five.
+/// The extra button below each transport one: five and five, with the video button left over at the end.
 pub fn step_down(button: usize) -> usize {
     LIKE + button
 }

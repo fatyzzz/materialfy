@@ -13,6 +13,9 @@ pub enum Item {
     Quality,
     Normalize,
     KeepPlaying,
+    Crossfade,
+    DjVoice,
+    CountOnSpotify,
     LyricsSize,
     LyricsStyle,
     LyricsStrength,
@@ -42,7 +45,7 @@ pub struct OptionSpec {
 
 const YES_NO: &[(&str, &str)] = &[("yes", "On"), ("no", "Off")];
 
-pub const OPTIONS: [OptionSpec; 16] = [
+pub const OPTIONS: [OptionSpec; 19] = [
     OptionSpec {
         item: Item::Quality,
         cache_key: "quality",
@@ -72,6 +75,36 @@ pub const OPTIONS: [OptionSpec; 16] = [
         detail: "When the list ends, carries on in the same style",
         options: YES_NO,
         fallback_value: 0,
+    },
+    OptionSpec {
+        item: Item::Crossfade,
+        cache_key: "crossfade",
+        group: "Sound",
+        icon: icon::SHUFFLE,
+        title: "Crossfade",
+        detail: "The next song fades in while this one ends",
+        options: &[("0", "Off"), ("3", "3 seconds"), ("6", "6 seconds"), ("9", "9 seconds"), ("12", "12 seconds")],
+        fallback_value: 0,
+    },
+    OptionSpec {
+        item: Item::DjVoice,
+        cache_key: "dj_voice",
+        group: "Sound",
+        icon: icon::PODCAST,
+        title: "DJ voice",
+        detail: "When off, Spotify's DJ only picks the songs",
+        options: YES_NO,
+        fallback_value: 0,
+    },
+    OptionSpec {
+        item: Item::CountOnSpotify,
+        cache_key: "count_plays",
+        group: "Sound",
+        icon: icon::EQUALIZER,
+        title: "Report plays to Spotify",
+        detail: "Tells Spotify what played here. It doesn't add that to your weekly minutes yet",
+        options: YES_NO,
+        fallback_value: 1,
     },
     OptionSpec {
         item: Item::LyricsSize,
@@ -278,6 +311,10 @@ impl Settings {
 
     pub fn quality(&self) -> Bitrate {
         [Bitrate::Bitrate96, Bitrate::Bitrate160, Bitrate::Bitrate320][self.choice(Item::Quality)]
+    }
+
+    pub fn crossfade_ms(&self) -> u32 {
+        self.value(Item::Crossfade).parse().unwrap_or(0) * 1000
     }
 
     pub fn name(&self) -> &'static str {

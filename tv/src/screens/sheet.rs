@@ -8,7 +8,7 @@ use super::pieces::{Stage, rect_of, scroll_to, symbol_for};
 use super::theme::{DIM_TEXT, Smooth, TEXT, mix};
 use super::{Hit, Interface, MARGIN_X, MARGIN_Y, Pace, SleepTimer, Key, Screen};
 use crate::settings::{OPTIONS, Item};
-use crate::app_data::{Card, Request};
+use crate::app_data::{Card, JamChange, Request};
 use crate::drawing::{Weight, with_alpha, icon};
 use crate::language::t;
 use crate::images::Shape;
@@ -30,6 +30,12 @@ pub enum Action {
     /// toggles: like or unlike, save or remove, follow or unfollow
     SetSaved(String),
     ChoosePlaylist(String),
+    /// choosing the name of the playlist that starts with this song
+    NamePlaylist(String),
+    CreatePlaylist { name: String, song: String },
+    /// don't recommend, or undo it
+    Avoid(String, bool),
+    LeaveJam,
     AddToList { list: String, song: String },
     /// asks first: there is no undo
     AskRemove { list: String, uid: String },
@@ -95,6 +101,11 @@ impl Sheet {
         Self { devices: true, ..Self::new(t("Where to play"), t("Open Spotify on the other device and it shows up here"), options.collect()) }
     }
 
+    pub fn leave_jam(my: bool) -> Self {
+        let leave = option(icon::SIGN_OUT, if my { "End it for everyone" } else { "Leave the Jam" }, Action::LeaveJam);
+        Self::new(t(if my { "End the Jam?" } else { "Leave the Jam?" }), "", vec![option(icon::CHECK, "Stay in the Jam", Action::Nothing), leave])
+    }
+
     pub fn sign_out() -> Self {
         let options = vec![option(icon::CHECK, "Stay signed in", Action::Nothing), option(icon::SIGN_OUT, "Sign out", Action::SignOut)];
         Self::new(t("Sign out?"), t("To come back, just scan the code again"), options)
@@ -124,11 +135,15 @@ impl Interface {
         let id = uri.rsplit(':').next().unwrap_or_default();
         let kind = card.kind();
         let mut options = Vec::new();
-        if !card.is_track() && !(self.screen == Screen::List && self.list.owner.uri == uri) {
+        // Spotify can't play a folder
+        if kind == "folder" {
+            return vec![option(symbol_for(kind), "Open", Action::Open(card.clone().into()))];
+        }
+        if !card.is_track() && !card.is_dj() && !(self.screen == Screen::List && self.list.owner.uri == uri) {
             options.push(option(symbol_for(kind), "Open", Action::Open(card.clone().into())));
         }
         options.push(option(icon::PLAY, "Play now", Action::Play(uri.clone())));
-        if matches!(kind, "track" | "episode" | "album" | "playlist") {
+        if matches!(kind, "track" | "episode" | "album" | "playlist") && !card.is_dj() {
             options.push(option(icon::QUEUE, "Add to queue", Action::Queued(uri.clone())));
         }
         if kind == "track" {
@@ -142,6 +157,10 @@ impl Interface {
             options.push(option(icon::RADIO, "Song radio", Action::Radio(format!("spotify:station:track:{id}"))));
         } else if kind == "artist" {
             options.push(option(icon::RADIO, "Artist radio", Action::Radio(format!("spotify:station:artist:{id}"))));
+        }
+        if kind == "track" {
+            let is_avoided = self.app_data.lock().unwrap().avoided.contains(&uri);
+            options.push(option(icon::CLOSE, if is_avoided { "Recommend again" } else { "Don't recommend" }, Action::Avoid(uri.clone(), !is_avoided)));
         }
         let name = |i: usize| card.subtitle.split(", ").nth(i).unwrap_or_default().to_owned();
         if !card.artist_uri.is_empty() {
@@ -227,13 +246,22 @@ impl Interface {
         let user = self.state.lock().unwrap().user.clone();
         let library = self.app_data.lock().unwrap().library.ready().cloned().unwrap_or_default();
         let my_lists = library.iter().filter(|c| c.kind() == "playlist" && !user.is_empty() && c.owner_name == user);
-        let options: Vec<Choice> = my_lists
-            .map(|c| Choice { icon: icon::SONG, cover: c.cover.clone(), name: c.title.clone(), checked: false, action: Action::AddToList { list: c.uri.clone(), song: song.into() } })
-            .collect();
-        if options.is_empty() {
-            return self.notify("You don't have a playlist yet. Create one on your phone");
-        }
-        self.sheets.push(Sheet::new(t("Add to which playlist?"), "", options));
+        let my_lists = my_lists
+            .map(|c| Choice { icon: icon::SONG, cover: c.cover.clone(), name: c.title.clone(), checked: false, action: Action::AddToList { list: c.uri.clone(), song: song.into() } });
+        let options: Vec<Choice> = std::iter::once(option(icon::ADD, "New playlist", Action::NamePlaylist(song.into()))).chain(my_lists).collect();
+        let mut sheet = Sheet::new(t("Add to which playlist?"), "", options);
+        // using an existing one is more common; the new one is one ▲ away
+        sheet.focus = usize::from(sheet.options.len() > 1);
+        self.sheets.push(sheet);
+    }
+
+    /// Typing with a remote is awful: the names come ready, and can be changed later on the phone.
+    fn name_playlist(&mut self, song: &str) {
+        let owner_name = self.sheets.iter().rev().find_map(|f| f.cover.clone()).unwrap_or_default();
+        let count = self.app_data.lock().unwrap().library.ready().map_or(0, |b| b.iter().filter(|c| c.kind() == "playlist").count());
+        let names = [format!("{} {}", t("My playlist #"), count + 1), owner_name.title, owner_name.subtitle, t("TV favorites").into(), t("Party").into(), t("To relax").into()];
+        let options = names.into_iter().filter(|n| !n.is_empty()).map(|name| Choice { icon: icon::HASH_ADD, cover: String::new(), name: name.clone(), checked: false, action: Action::CreatePlaylist { name, song: song.into() } });
+        self.sheets.push(Sheet::new(t("Playlist name"), t("You can change it later on your phone"), options.collect()));
     }
 
     fn choose_sleep(&mut self) {
@@ -272,6 +300,7 @@ impl Interface {
         // these open another sheet on top; Back brings the previous one
         match &action {
             Action::ChoosePlaylist(song) => return self.choose_playlist(&song.clone()),
+            Action::NamePlaylist(song) => return self.name_playlist(&song.clone()),
             Action::ChooseSleep => return self.choose_sleep(),
             Action::AskRemove { list, uid } => {
                 let remove = Action::RemoveFromList { list: list.clone(), uid: uid.clone() };
@@ -281,7 +310,7 @@ impl Interface {
             _ => self.sheets.clear(),
         }
         match action {
-            Action::Nothing | Action::ChoosePlaylist(_) | Action::ChooseSleep | Action::AskRemove { .. } => self.menu = None,
+            Action::Nothing | Action::ChoosePlaylist(_) | Action::NamePlaylist(_) | Action::ChooseSleep | Action::AskRemove { .. } => self.menu = None,
             Action::Play(context) | Action::Radio(context) => {
                 self.play_card(context, None, false, chosen);
             }
@@ -296,6 +325,9 @@ impl Interface {
                 self.ask(Request::SetSaved(uri, yes));
             }
             Action::RemoveFromList { list, uid } => self.ask(Request::RemoveFromList(list, uid)),
+            Action::CreatePlaylist { name, song } => self.ask(Request::CreatePlaylist(name, song)),
+            Action::Avoid(uri, yes) => self.send(PlayerCommand::Avoid(uri, yes)),
+            Action::LeaveJam => self.ask(Request::Jam(JamChange::Leave)),
             Action::AddToList { list, song } => self.ask(Request::AddToList(list, song)),
             Action::SleepIn(0) => {
                 self.sleep_timer = None;

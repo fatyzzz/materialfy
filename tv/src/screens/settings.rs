@@ -90,6 +90,7 @@ impl Interface {
             return;
         }
         self.settings.save(self.folder.as_deref());
+        self.clock.fit_rows(&self.settings);
         if self.settings.needs_restart(&before) {
             self.notify("Done. The music picks up where it was");
             self.send(PlayerCommand::Restart(Box::new(self.settings.clone())));

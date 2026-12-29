@@ -46,6 +46,7 @@ pub fn symbol_for(kind: &str) -> &'static str {
         "collection" => icon::LIKED,
         "show" | "episode" => icon::PODCAST,
         "album" => icon::ALBUM,
+        "folder" => icon::LIBRARY,
         _ => icon::SONG,
     }
 }
@@ -601,4 +602,18 @@ impl Interface {
 pub fn ease(since: Instant, seconds: f32) -> f32 {
     let t = (since.elapsed().as_secs_f32() / seconds).min(1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+impl crate::drawing::Painter {
+    /// The code in the middle of the panel, with the light margin the camera needs.
+    pub fn qr(&mut self, qr: &crate::sign_in::Qr, area: Rect) -> Result<()> {
+        let side = area.width() as i32;
+        let dot = side * 85 / 100 / qr.side as i32;
+        let corner = (side - dot * qr.side as i32) / 2;
+        for (i, _) in qr.dots.iter().enumerate().filter(|(_, dim)| **dim) {
+            let (px, py) = ((i % qr.side) as i32, (i / qr.side) as i32);
+            self.flat(rect_of(area.x + corner + px * dot, area.y + corner + py * dot, dot, dot), Color::RGB(16, 14, 22))?;
+        }
+        Ok(())
+    }
 }

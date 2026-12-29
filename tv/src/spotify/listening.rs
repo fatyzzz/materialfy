@@ -1,4 +1,4 @@
-//! How much was listened to on this TV. Spotify doesn't share listening time with anyone, so the TV notes it per day.
+//! How much was heard on this TV. Spotify only gives the whole account's time to the phone app, so the TV keeps its own per day.
 use super::*;
 
 /// Window of the chart; the file keeps everything, for the total.

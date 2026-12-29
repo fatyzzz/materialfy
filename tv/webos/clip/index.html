@@ -1,0 +1,146 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>clip</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font:500 16px/1.4 Roboto,"Noto Sans",sans-serif;overflow:hidden;user-select:none;-webkit-tap-highlight-color:transparent}
+video{position:absolute;width:100%;height:100%;object-fit:contain}
+#ui{position:absolute;left:0;right:0;bottom:0;padding:64px 24px 24px;background:linear-gradient(transparent,rgba(0,0,0,.75));transition:opacity .25s}
+#ui.off{opacity:0;pointer-events:none}
+#row{display:flex;align-items:center;margin-bottom:8px}#name{flex:1;font-size:20px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#bar{height:28px;display:flex;align-items:center;cursor:pointer}#bar div{height:6px;border-radius:3px;background:rgba(255,255,255,.3);flex:1;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#fff}
+button{border:0;border-radius:24px;min-width:48px;height:48px;background:rgba(255,255,255,.18);color:#fff;margin-left:12px;padding:0 14px}button:focus{outline:3px solid #fff}
+svg{width:24px;height:24px;fill:#fff;display:block}
+#msg{position:absolute;left:10%;right:10%;top:45%;text-align:center;font-size:20px}
+</style></head><body><video id="v" playsinline></video><div id="msg"></div>
+<div id="ui"><div id="row"><div id="name"></div><span id="time"></span>
+<button id="play"><svg viewBox="0 0 24 24"><path/></svg></button><button id="close"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></div>
+<div id="bar"><div><i></i></div></div></div>
+<script>
+// Plays a Spotify music video with the TV's own Widevine. webOS 4 runs Chrome 53: no async/await.
+// The TV kills the native app when this one opens, so everything comes in the launch parameters, sealed with this page's key.
+const $ = id => document.getElementById(id), v = $('v');
+const params = JSON.parse(PalmSystem.launchParams || '{}');
+const run = g => function () {
+  const it = g.apply(this, arguments);
+  return new Promise((done, fail) => {
+    const step = (how, value) => { let r; try { r = it[how](value); } catch (e) { return fail(e); } r.done ? done(r.value) : Promise.resolve(r.value).then(x => step('next', x), e => step('throw', e)); };
+    step('next');
+  });
+};
+const load = (url, body, head) => new Promise((done, fail) => {
+  const x = new XMLHttpRequest(); x.open(body ? 'POST' : 'GET', url); x.responseType = 'arraybuffer'; x.timeout = 20000;
+  for (const h in head || {}) x.setRequestHeader(h, head[h]);
+  x.onload = () => x.status < 300 ? done(x.response) : fail(new Error('HTTP ' + x.status));
+  x.onerror = x.ontimeout = () => fail(new Error('network')); x.send(body);
+});
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+let info = {}, watched = 0, last = 0, ended = false;
+
+function back(what) {
+  ended = true;
+  const bridge = new PalmServiceBridge(); bridge.onservicecallback = () => window.close();
+  bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({ id: params.back, params: what }));
+}
+function leave() { if (!ended) { v.pause(); back({ watched: Math.round(watched * 1000), video: params.video }); } }
+
+const RSA = { name: 'RSA-OAEP', hash: 'SHA-1' };
+const unhex = text => Uint8Array.from(text.match(/../g), h => parseInt(h, 16));
+const hex = data => Array.from(new Uint8Array(data), b => ('0' + b.toString(16)).slice(-2)).join('');
+const unseal = run(function* () {
+  const key = yield crypto.subtle.importKey('jwk', JSON.parse(localStorage.secret), RSA, false, ['decrypt']);
+  const sealed = unhex(params.box), size = 256, parts = [];
+  for (let i = 0; i < sealed.length; i += size) parts.push(hex(yield crypto.subtle.decrypt(RSA, key, sealed.slice(i, i + size))));
+  return JSON.parse(new TextDecoder().decode(unhex(parts.join(''))));
+});
+// first time, or the key was lost: make one and let the native app call again
+const introduce = run(function* () {
+  const pair = yield crypto.subtle.generateKey(Object.assign({ modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, RSA), true, ['encrypt', 'decrypt']);
+  localStorage.secret = JSON.stringify(yield crypto.subtle.exportKey('jwk', pair.privateKey));
+  back({ invite: params.invite, key: hex(yield crypto.subtle.exportKey('spki', pair.publicKey)), video: params.video, title: params.title });
+});
+function fail(e) { console.log('clip: ' + e); $('msg').textContent = info.failed || 'Video unavailable'; $('ui').className = ''; }
+
+const start = run(function* () {
+  try { info = yield unseal(); } catch (e) { return introduce(); }
+  info.title = params.title;
+  const spotify = (path, body) => load(info.base + path, body, Object.assign({ Authorization: 'Bearer ' + info.token, 'client-token': info.client }, body && { 'Content-Type': 'application/octet-stream' }));
+  $('name').textContent = info.title; $('close').setAttribute('aria-label', info.close); $('play').setAttribute('aria-label', info.play);
+  const m = JSON.parse(new TextDecoder().decode(yield spotify('/manifests/v9/json/sources/' + info.manifest + '/options/supports_drm'))), c = m.contents[0], tall = Math.max(480, Math.min(1080, Math.min(screen.height, screen.width) * (window.devicePixelRatio || 1)));
+  const type = p => p.mime_type + '; codecs="' + (p.video_codec || p.audio_codec) + '"';
+  // Wrapped's message from an artist is not protected
+  const lock = (c.encryption_infos || []).filter(e => e.key_system === 'widevine')[0];
+  const known = c.profiles.filter(p => p.file_type === 'mp4' && !!p.key_id === !!lock && MediaSource.isTypeSupported(type(p)));
+  const audio = known.filter(p => p.audio_codec)[0];
+  // one codec family, or the buffer would refuse a quality change
+  const videos = known.filter(p => /^avc1/.test(p.video_codec || '') && p.video_height <= tall).sort((a, b) => a.max_bitrate - b.max_bitrate);
+  if (!audio || !videos.length) throw new Error('no playable profile');
+  if (lock) {
+    const access = yield navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'],
+      videoCapabilities: [{ contentType: type(videos[videos.length - 1]) }], audioCapabilities: [{ contentType: type(audio) }] }]);
+    const keys = yield access.createMediaKeys();
+    yield keys.setServerCertificate(yield spotify('/widevine-license/v1/application-certificate'));
+    yield v.setMediaKeys(keys);
+    const drm = keys.createSession();
+    drm.addEventListener('message', e => spotify('/widevine-license/v1/video/license', e.message).then(l => drm.update(l)).catch(fail));
+    yield drm.generateRequest('cenc', bytes(lock.encryption_data));
+  }
+
+  const source = new MediaSource(); v.src = URL.createObjectURL(source);
+  yield new Promise(done => source.addEventListener('sourceopen', done, { once: true }));
+  source.duration = c.end_time_millis / 1000;
+  const url = (template, p, at) => m.base_urls[0] + template.replace(/{{profile_id}}/g, p.id).replace(/{{file_type}}/g, p.file_type).replace(/{{segment_timestamp}}/g, at);
+  let speed = 3e6;
+  const track = run(function* (buffer, choose) {
+    const settle = act => new Promise((done, bad) => { buffer.onupdateend = done; buffer.onerror = () => bad(new Error('buffer')); act(); });
+    let current = null, tries = 0;
+    const inits = {};
+    while (!ended) {
+      const ranges = buffer.buffered, now = v.currentTime;
+      let till = now;
+      for (let i = 0; i < ranges.length; i++) if (ranges.start(i) <= now + .5 && ranges.end(i) > now) till = ranges.end(i);
+      const at = Math.floor((till + .1) / c.segment_length) * c.segment_length;
+      if (at >= source.duration - .3 || till - now > 24) { yield pause(400); continue; }
+      // TVs have little memory
+      if (ranges.length && ranges.start(0) < now - 30) yield settle(() => buffer.remove(0, now - 15));
+      const p = choose();
+      try {
+        inits[p.id] = inits[p.id] || (yield load(url(m.initialization_template, p)));
+        const began = Date.now(), data = yield load(url(m.segment_template, p, at));
+        if (p.video_codec) speed = speed * .6 + .4 * data.byteLength * 8000 / Math.max(20, Date.now() - began);
+        if (current !== p) { yield settle(() => buffer.appendBuffer(inits[p.id])); current = p; }
+        yield settle(() => buffer.appendBuffer(data)); tries = 0;
+      } catch (e) { if (++tries > 5) throw e; yield pause(1000 * tries); }
+    }
+  });
+  const best = () => videos.filter(p => p.max_bitrate < speed * .7).pop() || videos[0];
+  track(source.addSourceBuffer(type(videos[0])), best).catch(fail);
+  track(source.addSourceBuffer(type(audio)), () => audio).catch(fail);
+  yield v.play();
+});
+
+const PLAY = 'M8 5v14l11-7z', STOP = 'M6 5h4v14H6zm8 0h4v14h-4z';
+let hide;
+function show() { $('ui').className = ''; clearTimeout(hide); hide = setTimeout(() => { if (!v.paused) $('ui').className = 'off'; }, 3000); }
+function toggle() { v.paused ? v.play() : v.pause(); show(); }
+function seek(to) { v.currentTime = Math.max(0, Math.min((v.duration || 0) - 1, to)); show(); }
+const clock = s => Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2);
+v.onplay = v.onpause = () => { $('play').querySelector('path').setAttribute('d', v.paused ? PLAY : STOP); show(); };
+v.ontimeupdate = () => {
+  const t = v.currentTime; if (t > last && t - last < 2) watched += t - last; last = t;
+  $('time').textContent = clock(t) + ' / ' + clock(v.duration || 0); $('bar').querySelector('i').style.width = 100 * t / (v.duration || 1) + '%';
+  // the last segment may be a little shorter than announced
+  if (v.duration && t > v.duration - .4) leave();
+};
+v.onended = leave; v.onerror = () => fail(v.error && v.error.message);
+$('play').onclick = toggle; $('close').onclick = leave; v.onclick = show; document.onmousemove = show;
+$('bar').onclick = e => { const r = $('bar').getBoundingClientRect(); seek((e.clientX - r.left) / r.width * v.duration); };
+document.onkeydown = e => {
+  // 461 is Back on LG remotes
+  if (e.keyCode === 27 || e.keyCode === 461 || e.keyCode === 8) leave();
+  else if (e.keyCode === 37) seek(v.currentTime - 10); else if (e.keyCode === 39) seek(v.currentTime + 10);
+  else if (e.keyCode === 13 || e.keyCode === 32 || e.keyCode === 415 || e.keyCode === 19) { if (e.target.tagName !== 'BUTTON') toggle(); else return; }
+  else return show();
+  e.preventDefault();
+};
+show(); start().catch(fail);
+</script></body></html>

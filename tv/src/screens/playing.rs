@@ -27,6 +27,7 @@ const SONG_CHANGE_S: f32 = 0.55;
 /// The old cover leaves spinning and the new one comes in, like on the desktop.
 const EXIT_S: f32 = 0.3;
 const ENTER_S: f32 = 0.54;
+const PREFETCH_CANVAS: Duration = Duration::from_secs(15);
 const COVER_WAIT: Duration = Duration::from_millis(2500);
 /// How long a cover takes to light up after downloading.
 const FADE_IN: Duration = Duration::from_millis(200);
@@ -42,6 +43,8 @@ pub const LYRICS: usize = 6;
 pub const QUEUE: usize = 7;
 pub const DEVICES: usize = 8;
 pub const MORE: usize = 9;
+/// only shows when the song has a video
+pub const VIDEO_CLIP: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlayingFocus {
@@ -82,13 +85,17 @@ pub struct NowPlaying {
     /// the song's video, moving behind everything
     canvas: Option<Canvas>,
     canvas_asked: String,
+    /// song left without video for lack of memory
+    canvas_denied: String,
+    /// uri of the next one, with its video already requested
+    canvas_prefetched: String,
     /// degrees of the cover's frame, how square it became on pause and where the background is
     frame_angle: f32,
     squareness: Smooth,
     drift: f32,
     /// degrees of the play button
     pub spin: f32,
-    /// the queue is on screen, asked for or because the song has no lyrics
+    /// the queue is on screen in place of the lyrics
     pub queue_visible: bool,
     lyrics: LyricsView,
     scroll: Smooth,
@@ -122,6 +129,8 @@ impl Default for NowPlaying {
             beat: Smooth::default(),
             canvas: None,
             canvas_asked: String::new(),
+            canvas_denied: String::new(),
+            canvas_prefetched: String::new(),
             frame_angle: 0.0,
             squareness: Smooth::default(),
             drift: 0.0,
@@ -143,6 +152,12 @@ impl Default for NowPlaying {
 impl NowPlaying {
     pub fn in_queue(&self) -> bool {
         matches!(self.focus, PlayingFocus::Queue(..))
+    }
+
+    pub(super) fn drop_canvas(&mut self) {
+        if let Some(canvas) = self.canvas.take() {
+            self.canvas_denied.clone_from(&canvas.uri);
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -182,6 +197,7 @@ impl Interface {
         }
         let in_queue = self.state.lock().unwrap().queue.len();
         let shows_lyrics = self.playing.shows_lyrics();
+        let last_one = if self.video_clip().is_some() { VIDEO_CLIP } else { MORE };
         let focus = &mut self.playing.focus;
         match (*focus, key) {
             (_, Key::Menu) if !matches!(focus, PlayingFocus::Queue(..)) => self.playing_options(),
@@ -197,7 +213,7 @@ impl Interface {
             (PlayingFocus::Button(_), Key::Down) => {}
             (PlayingFocus::Button(0 | LIKE), Key::Left) => self.open_menu(),
             // at the end of each row, ▶ enters what is beside it: the queue or the lyrics
-            (PlayingFocus::Button(i @ (REPEAT | MORE)), Key::Right) => {
+            (PlayingFocus::Button(i), Key::Right) if i == REPEAT || i >= last_one => {
                 if self.playing.queue_visible && !self.playing.cover_only && in_queue > 0 {
                     *focus = PlayingFocus::Queue(0, false);
                 } else if shows_lyrics {
@@ -208,7 +224,7 @@ impl Interface {
             (PlayingFocus::Button(i), Key::Left) => *focus = PlayingFocus::Button(i - 1),
             (PlayingFocus::Button(i), Key::Right) => {
                 *focus = PlayingFocus::Button(i + 1);
-                if matches!(i + 1, REPEAT | MORE) && shows_lyrics && self.playing.sung.is_some() && !self.playing.verse_hint {
+                if (i + 1 == REPEAT || i + 1 == last_one) && shows_lyrics && self.playing.sung.is_some() && !self.playing.verse_hint {
                     self.playing.verse_hint = true;
                     self.notify("▶ again picks a line");
                 }
@@ -281,8 +297,31 @@ impl Interface {
                     self.playing.focus = PlayingFocus::Queue(0, false);
                 }
             }
+            VIDEO_CLIP => self.watch_video(),
             _ => self.playing_options(),
         }
+    }
+
+    pub(super) fn has_video(&self, uri: &str) -> bool {
+        let app_data = self.app_data.lock().unwrap();
+        app_data.video_clip.0 == uri && !app_data.video_clip.1.is_empty()
+    }
+
+    /// The video of what is playing.
+    fn video_clip(&self) -> Option<String> {
+        let uri = self.state.lock().unwrap().uri.clone();
+        self.has_video(&uri).then(|| self.app_data.lock().unwrap().video_clip.1.clone())
+    }
+
+    fn watch_video(&mut self) {
+        let Some(video_clip) = self.video_clip() else { return };
+        let (playing, title) = { let e = self.state.lock().unwrap(); (e.playing, e.title.clone()) };
+        // on Android this app stays alive behind the other, and both would play. On LG it closes, and it only comes back by itself if it was playing
+        if playing && !cfg!(webos) {
+            self.send(PlayerCommand::PlayPause);
+        }
+        self.notify("Opening the video…");
+        self.ask(Request::WatchVideo(video_clip, title));
     }
 
     /// Lyrics, like, album and queue of what just started.
@@ -291,7 +330,7 @@ impl Interface {
             self.playing.asked.clone_from(&state.uri);
             // the chosen verse belonged to the previous song
             self.playing.sung = None;
-            if matches!(self.playing.focus, PlayingFocus::Verse(_)) {
+            if matches!(self.playing.focus, PlayingFocus::Verse(_) | PlayingFocus::Button(VIDEO_CLIP)) {
                 self.playing.focus = PlayingFocus::default();
             }
             if state.uri.starts_with("spotify:track:") {
@@ -303,6 +342,7 @@ impl Interface {
                     duration_ms: state.duration_ms,
                 };
                 self.ask(Request::Lyrics(song, self.settings.is_on(Item::LyricsSources)));
+                self.ask(Request::VideoClip(state.uri.clone()));
             }
             self.ask(Request::NowDetails(state.uri.clone()));
             self.ask(Request::IsSaved(state.uri.clone()));
@@ -375,10 +415,12 @@ impl Interface {
         // with lyrics or queue beside it the column stays on the left; with only the cover, in the middle
         let x = layout.x + ((c.p.width / 2 - layout.column / 2 - layout.x) as f32 * center) as i32;
         let full_height = c.p.height - 2 * MARGIN_Y;
-        // at rest only the controls leave. The cover drifts a few pixels very slowly, starting from zero, so it doesn't burn an OLED
+        // at rest the controls leave and the column goes down to the middle of the height; the lyrics beside it stay still.
+        // The cover still drifts a few pixels very slowly, starting from zero, so it doesn't burn into an OLED TV
         let stop = self.playing.touched_at.elapsed().saturating_sub(wait).as_secs_f32();
         let drift_px = (stop / 40.0).sin() * 10.0 * resting;
-        let area = rect_of(x + (layout.column - layout.cover) / 2, MARGIN_Y + drift_px.round() as i32, layout.cover, layout.cover);
+        let lowered = (layout.space_below(c.p.height) as f32 * resting) as i32;
+        let area = rect_of(x + (layout.column - layout.cover) / 2, MARGIN_Y + lowered + drift_px.round() as i32, layout.cover, layout.cover);
         let prepared = layout.cover;
         let beat = self.beat(c, state);
         self.draw_cover(c, state, grow(area, (beat * 16.0) as i32), prepared, swapped, resting)?;
@@ -391,7 +433,7 @@ impl Interface {
             self.draw_right(c, state, rect_of(xd, MARGIN_Y, c.p.width - MARGIN_X - xd, full_height))?;
             c.p.offset = before;
         }
-        self.draw_controls(c, state, &layout, x, (90.0 * resting) as i32, 1.0 - resting)
+        self.draw_controls(c, state, &layout, x, lowered, 1.0 - resting)
     }
 
     fn wants_canvas(&self) -> bool {
@@ -440,16 +482,17 @@ impl Interface {
         if !self.wants_canvas() || self.playing.canvas.as_ref().is_some_and(|v| v.uri != state.uri) {
             self.playing.canvas = None;
         }
-        if self.playing.canvas.is_none() && state.uri.starts_with("spotify:track:") && self.wants_canvas() {
+        if self.playing.canvas.is_none() && state.uri.starts_with("spotify:track:") && self.wants_canvas() && self.playing.canvas_denied != state.uri {
             if self.playing.canvas_asked != state.uri {
                 self.playing.canvas_asked.clone_from(&state.uri);
                 self.ask(Request::Canvas(state.uri.clone()));
             }
-            let (uri, load_state) = self.app_data.lock().unwrap().canvas.clone();
-            if let Some(mp4) = load_state.ready().filter(|mp4| uri == state.uri && !mp4.is_empty()) {
-                self.playing.canvas = Some(Canvas::new_value(uri, mp4.clone()));
+            let mp4 = self.app_data.lock().unwrap().canvas_of(&state.uri).ready().filter(|mp4| !mp4.is_empty()).cloned();
+            if let Some(mp4) = mp4 {
+                self.playing.canvas = Some(Canvas::new_value(state.uri.clone(), mp4));
             }
         }
+        self.prefetch_canvas(state);
         let Some(canvas) = self.playing.canvas.as_mut().filter(|v| v.uri == state.uri) else { return Ok(0.0) };
         let moving = canvas.draw_frame(c.p, c.dt, state.playing, 0.62)?;
         let visible = canvas.visible;
@@ -457,6 +500,15 @@ impl Interface {
             self.set_pace(if visible < 1.0 { Pace::Lively } else { Pace::Calm });
         }
         Ok(visible)
+    }
+
+    /// Downloads the next song's video once this one is under way, so it doesn't fight the start of it for bandwidth.
+    fn prefetch_canvas(&mut self, state: &State) {
+        let Some(upcoming) = state.queue.first().filter(|f| f.uri.starts_with("spotify:track:")) else { return };
+        if self.wants_canvas() && state.playing && self.playing.song.1.elapsed() > PREFETCH_CANVAS && self.playing.canvas_prefetched != upcoming.uri {
+            self.playing.canvas_prefetched.clone_from(&upcoming.uri);
+            self.ask(Request::Canvas(upcoming.uri.clone()));
+        }
     }
 
     /// `prepared`: the size the cover is downloaded at, the same at rest and otherwise.
@@ -571,17 +623,17 @@ impl Interface {
         }
     }
 
-    /// Lyrics or queue. A song without lyrics shows the queue, which is the useful thing left.
+    /// Lyrics or queue. A song without lyrics says so: the queue only shows when asked for.
     fn draw_right(&mut self, c: &mut Stage, state: &State, area: Rect) -> Result<()> {
-        (self.playing.queue_visible, self.playing.sung) = (true, None);
+        (self.playing.queue_visible, self.playing.sung) = (self.playing.show_queue, None);
         if self.playing.show_queue {
-            return self.draw_queue(c, state, area, true);
+            return self.draw_queue(c, state, area);
         }
+        self.no_queue();
         let (id, lyrics) = self.app_data.lock().unwrap().lyrics.clone();
         let podcast = !state.uri.starts_with("spotify:track:");
         match lyrics {
             Load::Loaded(lyrics) if id == state.id && !lyrics.verses.is_empty() => {
-                self.no_queue();
                 if state.playing {
                     // the word fills up gradually, even with nothing else moving on screen
                     self.set_pace(Pace::Calm);
@@ -598,9 +650,10 @@ impl Interface {
                 self.playing.lyrics = screen;
                 Ok(())
             }
-            Load::Loaded(_) | Load::Failed if id == state.id => self.draw_queue(c, state, area, false),
             _ if state.uri.is_empty() => self.waiting_lyrics(c, area),
-            _ if podcast => self.draw_queue(c, state, area, false),
+            _ if podcast => self.no_lyrics(c, "Podcasts have no lyrics", "", area),
+            Load::Loaded(_) if id == state.id => self.no_lyrics(c, "This song has no lyrics", "", area),
+            Load::Failed if id == state.id => self.no_lyrics(c, "Could not load the lyrics", "It will be looked up again next time the song plays", area),
             _ => self.waiting_lyrics(c, area),
         }
     }
@@ -624,8 +677,18 @@ impl Interface {
         Ok(())
     }
 
+    fn no_lyrics(&self, c: &mut Stage, title: &'static str, detail: &'static str, area: Rect) -> Result<()> {
+        let middle = area.center().y;
+        let width = area.width() as i32;
+        c.p.text_centered(icon::LYRICS, rect_of(area.x, middle - 130, width, 100), 84, Weight::Icon, with_alpha(TEXT, 0.32))?;
+        c.p.text_centered(t(title), rect_of(area.x, middle - 10, width, 64), 40, Weight::Bold, with_alpha(TEXT, 0.86))?;
+        if !detail.is_empty() {
+            c.p.text_centered(t(detail), rect_of(area.x, middle + 54, width, 44), 28, Weight::Normal, DIM_TEXT)?;
+        }
+        Ok(())
+    }
+
     fn waiting_lyrics(&mut self, c: &mut Stage, area: Rect) -> Result<()> {
-        self.no_queue();
         let color = with_alpha(TEXT, 0.12);
         for (i, wide) in [70, 52, 84, 46, 62].into_iter().enumerate() {
             let y = area.y + area.height() as i32 / 3 + i as i32 * 78;
@@ -644,14 +707,13 @@ impl Interface {
         }
     }
 
-    fn draw_queue(&mut self, c: &mut Stage, state: &State, mut area: Rect, asked: bool) -> Result<()> {
+    fn draw_queue(&mut self, c: &mut Stage, state: &State, mut area: Rect) -> Result<()> {
         // the timer's label is level with the title
         if self.sleep_timer.is_some() {
             area = rect_of(area.x, area.y + 56, area.width() as i32, area.height() as i32 - 56);
         }
         let next_ones = self.app_data.lock().unwrap().queue.1.ready().cloned().unwrap_or_default();
-        let title = if asked { t("Up next") } else { t("No lyrics. Up next") };
-        let wide = c.p.text(title, area.x, area.y, area.width() as i32, 36, Weight::Bold, TEXT)?;
+        let wide = c.p.text(t("Up next"), area.x, area.y, area.width() as i32, 36, Weight::Bold, TEXT)?;
         if !state.queue.is_empty() {
             c.p.text(&format!("{} {}", state.queue.len(), t("in the queue")), area.x + wide + 24, area.y + 7, 300, 28, Weight::Normal, DIM_TEXT)?;
         }

@@ -1489,10 +1489,13 @@ dependencies = [
  "openh264",
  "protobuf",
  "qrcode",
+ "rand 0.9.5",
  "reqwest",
+ "rsa",
  "sdl2",
  "serde_json",
  "sha1",
+ "symphonia",
  "tokio",
 ]
 

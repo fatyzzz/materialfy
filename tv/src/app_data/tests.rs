@@ -34,8 +34,8 @@ fn library_opens_the_users_liked_songs() {
         { "item": { "_uri": "spotify:artist:a", "data": { "__typename": "Artist", "uri": "spotify:artist:a", "profile": { "name": "Muse" } } } }
     ] } } } });
     let cards = read_library(&body, "me");
-    assert_eq!(cards.iter().map(|c| c.uri.as_str()).collect::<Vec<_>>(), ["spotify:user:me:collection", "spotify:artist:a"]);
-    assert_eq!((cards[0].kind(), cards[0].count), ("collection", 321));
+    assert_eq!(cards.iter().map(|c| c.uri.as_str()).collect::<Vec<_>>(), ["spotify:user:me:collection", "spotify:user:x:folder:1", "spotify:artist:a"]);
+    assert_eq!((cards[0].kind(), cards[0].count, cards[1].kind()), ("collection", 321, "folder"));
 }
 
 #[test]
@@ -118,8 +118,20 @@ fn home_has_radio_quick_access_and_no_repeats() {
 }
 
 #[test]
-fn the_dj_is_left_out() {
+fn the_dj_shows_and_does_not_open_as_a_list() {
     let playlist = |uri: &str| card(&json!({ "__typename": "Playlist", "uri": uri, "name": "DJ" }));
-    assert!(playlist(DJ).is_none());
-    assert!(playlist("spotify:playlist:other").is_some());
+    assert!(playlist(DJ).is_some_and(|c| c.is_dj()));
+    assert!(playlist("spotify:playlist:other").is_some_and(|c| !c.is_dj()));
+}
+
+#[test]
+fn canvas_keeps_the_current_one_and_the_next() {
+    let mut app_data = AppData::default();
+    assert!(app_data.reserve_canvas("a"));
+    assert!(!app_data.reserve_canvas("a"), "already on its way");
+    assert!(app_data.reserve_canvas("b"));
+    assert!(app_data.reserve_canvas("c"));
+    assert_eq!(app_data.canvas.iter().map(|(uri, _)| uri.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+    app_data.canvas[0].1 = Load::Failed;
+    assert!(app_data.reserve_canvas("b"), "a failed one is asked for again");
 }

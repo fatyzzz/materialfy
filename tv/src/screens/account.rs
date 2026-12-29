@@ -17,7 +17,9 @@ const BUTTONS: usize = 2;
 const NUMBERS: [(&str, &str, usize); 5] = [("Likes", "collection", 0), ("Playlists", "playlist", 1), ("Albums", "album", 2), ("Artists", "artist", 3), ("Podcasts", "show", 4)];
 const BARS: usize = 14;
 /// The bottom panel: this TV's time, or what the account played the most in each period.
-const TABS: [(&str, &str); 4] = [("Listening time", ""), ("Top 4 weeks", "SHORT_TERM"), ("Top 6 months", "MEDIUM_TERM"), ("Top 1 year", "LONG_TERM")];
+const TABS: [(&str, &str); 5] = [("Listening time", ""), ("Top 4 weeks", "SHORT_TERM"), ("Top 6 months", "MID_TERM"), ("Top 1 year", "LONG_TERM"), ("Wrapped", "")];
+/// Has no panel: OK opens it in full screen.
+const WRAPPED: usize = 4;
 const FIRST_TAB: usize = BUTTONS + NUMBERS.len();
 const FIRST_ITEM: usize = FIRST_TAB + TABS.len();
 /// Per column: songs on the left, artists on the right.
@@ -50,7 +52,7 @@ impl AccountPanel {
 }
 
 /// Day since 1970 as a readable date (Howard Hinnant's algorithm).
-fn data(day: i64) -> String {
+fn data(day: i64, language: &str) -> String {
     let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let of_era = z.rem_euclid(146_097);
@@ -59,7 +61,7 @@ fn data(day: i64) -> String {
     let m = (5 * of_year + 2) / 153;
     let (d, month) = (of_year - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
     let year = year + era * 400 + i64::from(month <= 2);
-    if language::spotify_code() == "en" { format!("{year}-{month:02}-{d:02}") } else { format!("{d:02}/{month:02}/{year}") }
+    if language == "en" { format!("{year}-{month:02}-{d:02}") } else { format!("{d:02}/{month:02}/{year}") }
 }
 
 fn duration(seconds: u32) -> String {
@@ -109,6 +111,7 @@ impl Interface {
             Key::Left => self.show_account_tab(tab - 1),
             Key::Right if tab + 1 < TABS.len() => self.show_account_tab(tab + 1),
             Key::Up => self.account.focus = BUTTONS,
+            Key::Ok if tab == WRAPPED => self.open_wrapped(),
             Key::Down | Key::Ok => match self.account.fitting {
                 [0, 0] if key == Key::Ok => self.show_account_tab(tab),
                 [0, 0] => self.down_to_mini(),
@@ -266,13 +269,20 @@ impl Interface {
         for (i, (name, _)) in TABS.into_iter().enumerate() {
             xa = self.pill(c, t(name), xa, y, Hit::Tab(i), has_focus && focus == FIRST_TAB + i, self.account.tab == i)?;
         }
-        let where_from = t(if self.account.tab == 0 { "Only on this TV: Spotify doesn't share listening time" } else { "From your account, on every device" });
+        let where_from = t(if self.account.tab == 0 { "Only what played on this TV" } else { "From your account, on every device" });
         let width = c.p.measure_text(where_from, 26, Weight::Normal);
         if xa + width + 20 < X0 + wide {
             c.p.text(where_from, X0 + wide - width, y + 18, width + 4, 26, Weight::Normal, DIM_TEXT)?;
         }
         let area = rect_of(X0, y + 84, wide, area.height() as i32 - 84);
-        if self.account.tab == 0 { self.listening_time(c, state, area) } else { self.draw_top_played(c, area) }
+        match self.account.tab {
+            0 => self.listening_time(c, state, area),
+            WRAPPED => {
+                c.p.rounded(area, 32, self.theme.surface)?;
+                c.p.text_centered(t("OK opens your minutes, top songs and the time machine"), area, 30, Weight::Normal, DIM_TEXT)
+            }
+            _ => self.draw_top_played(c, area),
+        }
     }
 
     fn draw_top_played(&mut self, c: &mut Stage, area: Rect) -> Result<()> {
@@ -370,7 +380,7 @@ impl Interface {
             return c.p.text_centered(t("The time you listen here shows up in this panel"), rect_of(area.x, y, area.width() as i32, tall), 30, Weight::Normal, DIM_TEXT);
         }
         let line = (tall - 24) / 4;
-        let since = format!("{} {}", t("Since"), data(since));
+        let since = format!("{} {}", t("Since"), data(since, language::spotify_code()));
         for (i, (name, seconds)) in [(t("Today"), total_of(1)), (t("7 days"), total_of(7)), (t("30 days"), total_of(30)), (&since, total)].into_iter().enumerate() {
             let yl = y + 12 + i as i32 * line + (line - 34) / 2;
             c.p.text(name, area.x + 36, yl, 270, 28, Weight::Normal, DIM_TEXT)?;
@@ -405,6 +415,7 @@ mod tests {
         let library = [card("spotify:user:me:collection", 321), card("spotify:album:a", 0), card("spotify:album:b", 0)];
         assert_eq!(["collection", "album", "artist"].map(|kind| how_many(&library, kind)), [321, 2, 0]);
         assert_eq!((duration(59), duration(3600), duration(5400)), ("0 min".into(), "1 h 0 min".into(), "1 h 30 min".into()));
-        assert_eq!([0, 11_016, 20_815].map(data), ["1970-01-01", "2000-02-29", "2026-12-28"]);
+        assert_eq!([0, 11_016, 20_815].map(|day| data(day, "pt-BR")), ["01/01/1970", "29/02/2000", "28/12/2026"]);
+        assert_eq!(data(20_815, "en"), "2026-12-28");
     }
 }

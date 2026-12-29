@@ -1,16 +1,20 @@
 //! Screens and remote focus. One rule: ◀ at the edge opens the menu, Back undoes the last thing.
 mod settings;
+mod friends;
 mod library;
 mod search;
 mod account;
 mod controls;
+mod chat_open;
 mod sign_in;
 mod sheet;
 mod home;
 mod lyrics;
 mod list;
 mod menu;
+mod neon;
 mod pieces;
+mod wrapped;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -85,8 +89,10 @@ enum Screen {
     Library,
     List,
     NowPlaying,
+    Friends,
     Settings,
     Account,
+    Wrapped,
 }
 
 
@@ -151,6 +157,8 @@ pub struct Interface {
     playing: NowPlaying,
     panel: settings::SettingsPanel,
     account: account::AccountPanel,
+    wrapped: wrapped::WrappedPanel,
+    friends: friends::FriendsPanel,
     user: String,
     sleep_timer: Option<SleepTimer>,
     close: bool,
@@ -203,6 +211,8 @@ impl Interface {
             playing: NowPlaying::default(),
             panel: settings::SettingsPanel::default(),
             account: Default::default(),
+            wrapped: Default::default(),
+            friends: Default::default(),
             user: String::new(),
             sleep_timer: None,
             close: false,
@@ -249,6 +259,12 @@ impl Interface {
     }
 
     #[cfg(debug_assertions)]
+    pub fn pick_in_library(&mut self, i: usize) {
+        self.library.grid.focus = i;
+        self.key(Key::Ok);
+    }
+
+    #[cfg(debug_assertions)]
     pub fn canvas_visible(&self) -> bool {
         self.playing.canvas_visible()
     }
@@ -260,6 +276,11 @@ impl Interface {
 
     pub fn forget_textures(&mut self) {
         self.forget_canvas();
+    }
+
+    /// Short on memory: no video until the song changes.
+    pub fn drop_canvas(&mut self) {
+        self.playing.drop_canvas();
     }
 
     fn send(&self, command: PlayerCommand) {
@@ -284,6 +305,9 @@ impl Interface {
     }
 
     fn change_screen(&mut self, screen: Screen, side: i32) {
+        if self.screen == Screen::Wrapped && screen != Screen::Wrapped {
+            self.leave_wrapped();
+        }
         self.screen = screen;
         (self.opened_at, self.side) = (Instant::now(), side);
         self.glows.clear();
@@ -318,8 +342,15 @@ impl Interface {
     }
 
     fn open_card(&mut self, card: Card) {
-        if card.is_track() {
+        if card.is_track() || card.is_dj() {
             return self.play_card(card.uri.clone(), None, false, card);
+        }
+        if card.kind() == "folder" {
+            if self.screen != Screen::Library {
+                self.go_to(Screen::Library);
+            }
+            self.library.enter(card);
+            return self.request_shelf();
         }
         self.go_to(Screen::List);
         self.list = List::new(card);
@@ -354,11 +385,14 @@ impl Interface {
             && match self.screen {
                 Screen::Home => self.app_data.lock().unwrap().home.ready().is_some_and(|s| !s.is_empty()),
                 Screen::SearchFor => self.search.in_results && !self.search.term.trim().is_empty() && self.app_data.lock().unwrap().search.1.ready().is_some(),
-                Screen::Library => !self.library.in_filters && full_height(&self.app_data.lock().unwrap().library),
+                Screen::Library => !self.library.in_filters && full_height(&self.shelf()),
                 Screen::List => matches!(self.list.focus, ListFocus::RowAt(_, false)) && full_height(&self.list.items()),
                 Screen::NowPlaying => matches!(self.playing.focus, PlayingFocus::Queue(_, false)),
                 Screen::Settings => false,
+                Screen::Friends if self.friends.chats => false,
+                Screen::Friends => !self.friends.on_jam && self.app_data.lock().unwrap().friends.ready().is_some_and(|a| !a.is_empty()),
                 Screen::Account => self.account.on_item(),
+                Screen::Wrapped => false,
             }
     }
 
@@ -458,8 +492,10 @@ impl Interface {
                 Screen::Library => self.library_key(key),
                 Screen::List => self.list_key(key),
                 Screen::NowPlaying => self.playing_key(key),
+                Screen::Friends => self.friends_key(key),
                 Screen::Settings => self.settings_key(key),
                 Screen::Account => self.account_key(key),
+                Screen::Wrapped => self.wrapped_key(key),
             },
         }
         self.close
@@ -479,7 +515,9 @@ impl Interface {
         match self.screen {
             Screen::NowPlaying if self.playing.in_queue() => self.playing.focus = PlayingFocus::Button(playing::QUEUE),
             Screen::NowPlaying if matches!(self.playing.focus, PlayingFocus::Verse(_)) => self.playing.focus = PlayingFocus::Button(self.playing.output),
-            Screen::List | Screen::NowPlaying => self.undo_path(),
+            Screen::List | Screen::NowPlaying | Screen::Wrapped => self.undo_path(),
+            Screen::Friends if self.friends.open_amount.is_some() => self.friends.close_chat(),
+            Screen::Library if self.library.leave_folder() => self.request_shelf(),
             // opened from the account's numbers
             Screen::Library if !self.path.is_empty() => self.undo_path(),
             Screen::SearchFor if self.search.in_results => self.search.in_results = false,
@@ -503,6 +541,8 @@ impl Interface {
             self.forget_searches();
             self.playing = Default::default();
             self.account = Default::default();
+            self.friends = Default::default();
+            self.library = Default::default();
             self.go_to(Screen::Home);
         }
     }
@@ -580,7 +620,10 @@ impl Interface {
             (Screen::NowPlaying, Hit::Progress) => self.playing.focus = PlayingFocus::Progress,
             (Screen::NowPlaying, Hit::RowAt(i)) => self.playing.focus = PlayingFocus::Queue(i, false),
             (Screen::NowPlaying, Hit::More(i)) => self.playing.focus = PlayingFocus::Queue(i, true),
+            (Screen::Friends, Hit::Tab(i)) if click => self.friends.switch_tab(i == 1),
+            (Screen::Friends, hit) => self.friends.point_at(hit),
             (Screen::Settings, Hit::RowAt(i)) => self.panel.focus = i,
+            (Screen::Wrapped, Hit::RowAt(i)) => self.wrapped.item = i,
             (Screen::Account, Hit::Button(i)) => self.account.focus = i,
             (Screen::Account, Hit::Tab(i)) if click => self.show_account_tab(i),
             _ => {}
@@ -663,14 +706,16 @@ impl Interface {
             Screen::Library => self.draw_library(c, &state)?,
             Screen::List => self.draw_list(c, &state)?,
             Screen::NowPlaying => self.draw_playing(c, &state)?,
+            Screen::Friends => self.draw_friends(c, &state)?,
             Screen::Settings => self.draw_settings(c, &state)?,
             Screen::Account => self.draw_account(c, &state)?,
+            Screen::Wrapped => self.draw_wrapped(c, &state)?,
         }
         c.p.offset = (0, 0);
         if swap < 1.0 {
             c.p.cover_all(with_alpha(self.theme.background, 1.0 - swap))?;
         }
-        if self.screen != Screen::NowPlaying && !state.title.is_empty() {
+        if !matches!(self.screen, Screen::NowPlaying | Screen::Wrapped) && !state.title.is_empty() {
             self.draw_mini(c, &state)?;
         }
         self.draw_menu(c, &state)?;

@@ -37,13 +37,21 @@ enum Answer {
     Renew,
 }
 
+fn build_qr(address: &str, code: String) -> Result<Qr> {
+    let qr = QrCode::with_error_correction_level(address, EcLevel::M)?;
+    Ok(Qr { code, side: qr.width(), dots: qr.into_colors().into_iter().map(|c| c == Color::Dark).collect() })
+}
+
+pub fn qr_for(address: &str) -> Option<Qr> {
+    build_qr(address, String::new()).ok()
+}
+
 fn read_code(body: &Value) -> Result<SignInCode> {
     let text = |field: &str| body[field].as_str().map(str::to_owned).ok_or_else(|| anyhow!("sign-in: no {field}"));
     let address = text("verification_uri_complete")?;
-    let qr = QrCode::with_error_correction_level(&address, EcLevel::M)?;
     Ok(SignInCode {
         device_id: text("device_code")?,
-        qr: Qr { code: text("user_code")?, side: qr.width(), dots: qr.into_colors().into_iter().map(|c| c == Color::Dark).collect() },
+        qr: build_qr(&address, text("user_code")?)?,
         interval: Duration::from_secs(body["interval"].as_u64().unwrap_or(5).clamp(1, 60)),
         expires: Instant::now() + Duration::from_secs(body["expires_in"].as_u64().unwrap_or(600).clamp(60, 3600)),
     })

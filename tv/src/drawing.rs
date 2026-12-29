@@ -94,6 +94,7 @@ pub mod icon {
     pub const CLOUD: &str = "\u{e2bd}";
     pub const VIDEO: &str = "\u{e1b8}";
     pub const CLOSE: &str = "\u{e14c}";
+    pub const VIDEO_CLIP: &str = "\u{e404}";
 }
 
 /// Text, size, weight, maximum width and blur.

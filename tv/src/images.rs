@@ -13,8 +13,11 @@ use sdl2::video::WindowContext;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
-/// Fits easily in the ~150 MB the weakest TV leaves free.
 const MAX_KEPT: usize = 90;
+/// Counting them isn't enough: 90 large covers would pass 140 MB, all the weakest TV has free.
+const MAX_BYTES: usize = if cfg!(webos) { 24 << 20 } else { 96 << 20 };
+/// A cover used more recently than this is still on screen.
+const ON_SCREEN: Duration = Duration::from_millis(500);
 /// A cover that failed to download is asked again after this (the Wi-Fi came back).
 const RETRY: Duration = Duration::from_secs(30);
 /// The source is 640; more than that only wastes memory on a 4K TV.
@@ -53,6 +56,7 @@ pub struct CoverKey {
     pub texture: Texture,
     pub color: Color,
     pub arrived: Instant,
+    bytes: usize,
     used: Instant,
 }
 
@@ -93,19 +97,24 @@ impl Images {
                 continue;
             };
             let texture = crate::drawing::texture(creator, pixels.width(), pixels.height(), &pixels)?;
-            self.kept.insert(ready_one.cache_key, Slot::Ready(CoverKey { texture, color, arrived: now, used: now }));
+            self.kept.insert(ready_one.cache_key, Slot::Ready(CoverKey { texture, color, arrived: now, bytes: pixels.len(), used: now }));
             arrived = true;
             break;
         }
-        if self.kept.len() > MAX_KEPT {
+        let mut bytes = self.bytes();
+        while self.kept.len() > MAX_KEPT || bytes > MAX_BYTES {
             let at = |v: &Slot| match v {
                 Slot::Downloading => None,
                 Slot::Failed(q) => Some(*q),
                 Slot::Ready(c) => Some(c.used),
             };
             let old = self.kept.iter().filter_map(|(k, v)| Some((at(v)?, k))).min_by_key(|(used, _)| *used);
-            if let Some(cache_key) = old.map(|(_, k)| k.clone()) {
-                self.kept.remove(&cache_key);
+            let Some((used, cache_key)) = old.map(|(q, k)| (q, k.clone())) else { break };
+            if used.elapsed() < ON_SCREEN {
+                break;
+            }
+            if let Some(Slot::Ready(cover)) = self.kept.remove(&cache_key) {
+                bytes -= cover.bytes;
             }
         }
         Ok(arrived)
@@ -114,6 +123,14 @@ impl Images {
     #[cfg(debug_assertions)]
     pub fn arriving(&self) -> bool {
         self.kept.values().any(|v| matches!(v, Slot::Downloading))
+    }
+
+    fn bytes(&self) -> usize {
+        self.kept.values().map(|v| if let Slot::Ready(c) = v { c.bytes } else { 0 }).sum()
+    }
+
+    pub fn drop_off_screen(&mut self) {
+        self.kept.retain(|_, v| !matches!(v, Slot::Ready(c) if c.used.elapsed() > ON_SCREEN));
     }
 
     pub fn forget(&mut self) {

@@ -1,6 +1,9 @@
 //! Adding and removing songs from the account's playlists.
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use http::{HeaderMap, HeaderValue, Method, header};
 use librespot_core::Session;
+use librespot_protocol::playlist4_external::{CreateListReply, ListAttributes, ListAttributesPartialState, Op, OpList, UpdateListAttributes, op};
+use protobuf::{Message, MessageField};
 use serde_json::{Value, json};
 
 use crate::app_data::Card;
@@ -14,6 +17,21 @@ pub async fn add(http: &reqwest::Client, session: &Session, list: &str, song: &s
         "newPosition": { "moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null },
     });
     graphql(http, session, "addToPlaylist", HASH, variables).await.map(drop)
+}
+
+/// Creates it empty and returns the uri. It isn't in the library yet: the caller adds it.
+pub async fn create(session: &Session, name: &str) -> Result<String> {
+    let values = ListAttributes { name: Some(name.into()), ..Default::default() };
+    let new_ones = ListAttributesPartialState { values: MessageField::some(values), ..Default::default() };
+    let change = UpdateListAttributes { new_attributes: MessageField::some(new_ones), ..Default::default() };
+    let step = Op { kind: Some(op::Kind::UPDATE_LIST_ATTRIBUTES.into()), update_list_attributes: MessageField::some(change), ..Default::default() };
+    let request = OpList { ops: vec![step], ..Default::default() };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-protobuf"));
+    let bytes = session.spclient().request_with_protobuf(&Method::POST, "/playlist/v2/playlist", Some(headers), &request).await?;
+    let uri = CreateListReply::parse_from_bytes(&bytes)?.uri().to_owned();
+    ensure!(uri.starts_with("spotify:playlist:"), "answer without a playlist: {uri:?}");
+    Ok(uri)
 }
 
 /// By uid, not by uri: the same song can be in the list twice.

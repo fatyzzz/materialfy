@@ -1,19 +1,25 @@
 //! What the screens show: home, library, search, tracks and lyrics, read with the account's session.
 //! The requests and formats are the same as Materialfy's (sf-services/src/data).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use librespot_core::error::ErrorKind;
 use librespot_core::{Session, SpotifyId};
 use mf_lyrics::{Line, LyricsFetcher, LyricsQuery};
 use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
 
+use crate::chat::{self, Content, Chat};
+use crate::settings::write_file;
 use crate::collection;
 use crate::graphql::graphql;
 use crate::language;
 use crate::playlist;
+use crate::wrapped::Page;
+use crate::social::{self, Friend, Jam};
 
 mod home;
 use home::{liked, home, top_tracks};
@@ -21,8 +27,7 @@ use home::{liked, home, top_tracks};
 /// pathfinder answers 403 to anything that doesn't look like a browser or Spotify.
 const USER_AGENT_TEXT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-/// The DJ has no track list: it would open empty and play nothing.
-const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
+pub const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
 const HASH_LIBRARY: &str = "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c";
 const HASH_SEARCH: &str = "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03";
 const HASH_ARTIST: &str = "9f8134ef565e78621f1e1793555bd6633c5ac144ae0f89604ed3ae3f80b3c8e6";
@@ -35,6 +40,9 @@ const SHORTCUTS_PER_ROW: usize = 4;
 const HASH_CANVAS: &str = "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f";
 /// The largest ones seen are 3.5 MB.
 const MAX_CANVAS: u64 = 12 * 1024 * 1024;
+const CANVASES_IN_MEMORY: usize = 2;
+/// About 40 MB on disk.
+const SAVED_CANVASES: usize = 20;
 const COVER_WIDTH: u64 = 300;
 const MAX_TRACKS: usize = 500;
 const NAMES_PER_REQUEST: usize = 50;
@@ -68,12 +76,23 @@ pub struct Card {
 
 impl Card {
     pub fn kind(&self) -> &str {
-        if self.uri.ends_with(":collection") { "collection" } else { self.uri.split(':').nth(1).unwrap_or("") }
+        if self.uri.ends_with(":collection") {
+            "collection"
+        } else if self.uri.contains(":folder:") {
+            "folder"
+        } else {
+            self.uri.split(':').nth(1).unwrap_or("")
+        }
     }
 
     /// Plays right away, without opening a list.
     pub fn is_track(&self) -> bool {
         matches!(self.kind(), "track" | "episode")
+    }
+
+    /// The DJ has no track list to show: opening it plays it.
+    pub fn is_dj(&self) -> bool {
+        self.uri == DJ
     }
 }
 
@@ -166,7 +185,7 @@ impl<T> Load<T> {
 pub enum Request {
     Home,
     Library,
-    /// period of the top list: SHORT_TERM, MEDIUM_TERM or LONG_TERM
+    /// period of the top items: SHORT_TERM, MID_TERM or LONG_TERM
     TopPlayed(String),
     SearchFor(String),
     /// uri of the playlist, album, artist or podcast
@@ -184,10 +203,34 @@ pub enum Request {
     NowDetails(String),
     /// song uri: its short video, if it has one
     Canvas(String),
+    /// uri of the song: its video, if it has one
+    VideoClip(String),
+    /// the video's uri and the song's name
+    WatchVideo(String, String),
+    /// uri of the playlist folder
+    Folder(String),
+    /// name, and the song that starts in it
+    CreatePlaylist(String, String),
+    Friends,
+    Chats,
+    /// id of the chat
+    Chat(String),
+    Say(String, Content),
+    Wrapped,
+    /// Wrapped's background music
+    Preview(String),
+    Jam(JamChange),
     /// playlist, song
     AddToList(String, String),
     /// playlist, row uid
     RemoveFromList(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JamChange {
+    Check,
+    Start,
+    Leave,
 }
 
 /// Artists and songs, in order.
@@ -207,10 +250,40 @@ pub struct AppData {
     /// uri → is it liked or in the library; what wasn't asked is not here
     pub saved_items: HashMap<String, bool>,
     pub current: (String, Load<Card>),
-    /// the .mp4; empty when the song has none
-    pub canvas: (String, Load<Vec<u8>>),
+    /// uri → the .mp4, empty when the song has none: the current one and the next
+    pub canvas: Vec<(String, Load<Vec<u8>>)>,
+    /// uri of the song and of its video, empty without one
+    pub video_clip: (String, String),
+    /// uri of the open folder and what is in it
+    pub folder: (String, Load<Vec<Card>>),
+    pub friends: Load<Vec<Friend>>,
+    pub chats: Load<Vec<Chat>>,
+    /// id of the open one, and all of it
+    pub chat_open: (String, Load<Chat>),
+    pub wrapped: Load<Vec<Page>>,
+    pub jam: Load<Option<Jam>>,
+    /// songs marked Don't recommend on this TV
+    pub avoided: HashSet<String>,
     /// one-line notice that goes away on its own; the screen takes it from here
     pub notice: Option<&'static str>,
+}
+
+impl AppData {
+    pub fn canvas_of(&self, uri: &str) -> Load<Vec<u8>> {
+        self.canvas.iter().find(|(u, _)| u == uri).map_or(Load::Nothing, |(_, load_state)| load_state.clone())
+    }
+
+    /// false: already here or on its way.
+    fn reserve_canvas(&mut self, uri: &str) -> bool {
+        if matches!(self.canvas_of(uri), Load::Pending | Load::Loaded(_)) {
+            return false;
+        }
+        self.canvas.retain(|(u, _)| u != uri);
+        let left_over = (self.canvas.len() + 1).saturating_sub(CANVASES_IN_MEMORY);
+        self.canvas.drain(..left_over);
+        self.canvas.push((uri.to_owned(), Load::Pending));
+        true
+    }
 }
 
 /// What every request uses.
@@ -298,7 +371,89 @@ pub async fn answer(source: Source, request: Request) {
             let search = async { names(&http, &session, std::slice::from_ref(&uri)).await?.pop().context("no data for the song") };
             store_result!(current, uri, search);
         }
-        Request::Canvas(uri) => store_result!(canvas, uri, canvas(&http, &session, &uri)),
+        Request::Canvas(uri) => {
+            if !app_data.lock().unwrap().reserve_canvas(&uri) {
+                return;
+            }
+            let load_state = Load::from(canvas(&http, &session, &uri, folder).await, "canvas");
+            if let Some(slot) = app_data.lock().unwrap().canvas.iter_mut().find(|(u, _)| *u == uri) {
+                slot.1 = load_state;
+            }
+        }
+        Request::VideoClip(uri) => {
+            let video_clip = crate::video_clip::look_up(&session, &uri).await;
+            app_data.lock().unwrap().video_clip = (uri, video_clip);
+        }
+        Request::WatchVideo(uri, title) => crate::video_clip::open(&session, &app_data, uri, title).await,
+        Request::Folder(uri) => store_result!(folder, uri, playlist_folder(&http, &session, &uri)),
+        Request::CreatePlaylist(name, song) => {
+            let worked = async {
+                let list = playlist::create(&session, &name).await?;
+                save(&http, &session, &list, true).await?;
+                playlist::add(&http, &session, &list, &song).await
+            };
+            let worked = worked.await;
+            if let Err(e) = &worked {
+                log::warn!("criar playlist: {e:#}");
+            }
+            app_data.lock().unwrap().notice = Some(if worked.is_ok() { "Playlist created" } else { REFUSED });
+            if let Ok(new) = library(&http, &session).await {
+                app_data.lock().unwrap().library = Load::Loaded(Arc::new(new));
+            }
+        }
+        // without marking it as loading: the old list stays on screen until the new one arrives
+        Request::Friends => {
+            let load_state = Load::from(social::friends(&http, &session).await, "friends");
+            let mut app_data = app_data.lock().unwrap();
+            if load_state.ready().is_some() || app_data.friends.ready().is_none() {
+                app_data.friends = load_state;
+            }
+        }
+        Request::Chats => {
+            let load_state = Load::from(chat::chats(&http, &session).await, "conversas");
+            let mut app_data = app_data.lock().unwrap();
+            if load_state.ready().is_some() || app_data.chats.ready().is_none() {
+                app_data.chats = load_state;
+            }
+        }
+        Request::Wrapped => {
+            app_data.lock().unwrap().wrapped = Load::Pending;
+            let load_state = Load::from(crate::wrapped::wrapped_pages(&session).await, "retrospectiva");
+            app_data.lock().unwrap().wrapped = load_state;
+        }
+        Request::Preview(url) => {
+            if let Err(e) = crate::preview::play(&http, url).await {
+                log::warn!("trecho da Retrospectiva: {e:#}");
+            }
+        }
+        Request::Chat(id) => open_chat(&http, &session, &app_data, id).await,
+        Request::Say(id, content) => {
+            let said = chat::say(&session, &id, &content).await;
+            app_data.lock().unwrap().notice = Some(if said.is_ok() { "Message sent" } else { REFUSED });
+            if let Err(e) = said {
+                log::warn!("message not sent: {e:#}");
+                return;
+            }
+            open_chat(&http, &session, &app_data, id).await;
+        }
+        Request::Jam(change) => {
+            let current = app_data.lock().unwrap().jam.ready().and_then(|j| (**j).clone());
+            let new = match (change, current) {
+                (JamChange::Start, _) => social::start_jam(&session).await,
+                (JamChange::Leave, Some(jam)) => social::leave_jam(&session, &jam).await,
+                _ => social::current_jam(&session).await,
+            };
+            let mut app_data = app_data.lock().unwrap();
+            match new {
+                Ok(jam) => app_data.jam = Load::Loaded(Arc::new(jam)),
+                Err(e) => {
+                    log::warn!("jam: {e:#}");
+                    if change != JamChange::Check {
+                        app_data.notice = Some(REFUSED);
+                    }
+                }
+            }
+        }
         Request::AddToList(list, song) => {
             let worked = playlist::add(&http, &session, &list, &song).await;
             if let Err(e) = &worked {
@@ -332,7 +487,22 @@ pub fn without_session(app_data: &Mutex<AppData>, request: Request) {
         Request::SearchFor(text) => app_data.search = (text, Load::Failed),
         Request::Tracks(uri) => app_data.tracks = (uri, Load::Failed),
         Request::ArtistPage(uri) => app_data.artist = (uri, Load::Failed),
+        Request::Folder(uri) => app_data.folder = (uri, Load::Failed),
+        Request::Friends if app_data.friends.ready().is_none() => app_data.friends = Load::Failed,
+        Request::Wrapped => app_data.wrapped = Load::Failed,
+        Request::Chats if app_data.chats.ready().is_none() => app_data.chats = Load::Failed,
+        Request::Chat(id) => app_data.chat_open = (id, Load::Failed),
+        Request::Say(..) => app_data.notice = Some(REFUSED),
         _ => {}
+    }
+}
+
+async fn open_chat(http: &reqwest::Client, session: &Session, app_data: &Mutex<AppData>, id: String) {
+    let load_state = Load::from(chat::chat_open(http, session, &id).await, "conversa");
+    let mut app_data = app_data.lock().unwrap();
+    let same = app_data.chat_open.0 == id;
+    if !same || load_state.ready().is_some() || app_data.chat_open.1.ready().is_none() {
+        app_data.chat_open = (id, load_state);
     }
 }
 
@@ -404,7 +574,7 @@ fn card(app_data: &Value) -> Option<Card> {
     let (stopped_ms, heard) = stop(app_data).unwrap_or_default();
     let duration = app_data.pointer("/duration/totalMilliseconds").or_else(|| app_data.pointer("/trackDuration/totalMilliseconds"));
     let duration_ms = duration.and_then(Value::as_u64).unwrap_or(0) as u32;
-    (uri.starts_with("spotify:") && uri != DJ && !title.is_empty())
+    (uri.starts_with("spotify:") && !title.is_empty())
         .then_some(Card { uri, title, subtitle, cover, duration_ms, album_uri, artist_uri, owner_name, stopped_ms, heard, ..Default::default() })
 }
 
@@ -416,8 +586,14 @@ fn read_library(body: &Value, user: &str) -> Vec<Card> {
     items(body, "/data/me/libraryV3/items")
         .filter_map(|line| {
             let app_data = line.pointer("/item/data")?;
-            if app_data.get("__typename").and_then(Value::as_str) != Some("PseudoPlaylist") {
-                return card(app_data);
+            match app_data.get("__typename").and_then(Value::as_str) {
+                Some("PseudoPlaylist") => {}
+                Some("Folder") => {
+                    let uri = [text(app_data, "/uri"), text(line, "/item/_uri")].into_iter().find(|u| u.contains(":folder:"))?;
+                    let subtitle = language::t("Folder").into();
+                    return Some(Card { uri, title: text(app_data, "/name"), subtitle, ..Default::default() });
+                }
+                _ => return card(app_data),
             }
             let count = app_data.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
             text(line, "/item/_uri").contains("collection").then(|| Card { count, ..liked(user) })
@@ -430,7 +606,7 @@ async fn library(http: &reqwest::Client, session: &Session) -> Result<Vec<Card>>
     for page in 0..LIBRARY_PAGES {
         let variables = json!({
             "filters": [], "order": "Recents", "textFilter": null, "features": ["LIKED_SONGS"], "limit": 200, "offset": page * 200,
-            "flatten": true, "expandedFolders": [], "folderUri": null, "includeFoldersWhenFlattening": false,
+            "flatten": true, "expandedFolders": [], "folderUri": null, "includeFoldersWhenFlattening": true,
         });
         let body = match graphql(http, session, "libraryV3", HASH_LIBRARY, variables).await {
             Ok(body) => body,
@@ -446,6 +622,15 @@ async fn library(http: &reqwest::Client, session: &Session) -> Result<Vec<Card>>
         }
     }
     Ok(cards)
+}
+
+/// Only what is directly in the folder; the ones inside it show as folders.
+async fn playlist_folder(http: &reqwest::Client, session: &Session, uri: &str) -> Result<Vec<Card>> {
+    let variables = json!({
+        "filters": [], "order": "Recents", "textFilter": null, "features": [], "limit": 200, "offset": 0,
+        "flatten": false, "expandedFolders": [], "folderUri": uri, "includeFoldersWhenFlattening": true,
+    });
+    Ok(read_library(&graphql(http, session, "libraryV3", HASH_LIBRARY, variables).await?, &session.username()))
 }
 
 fn read_search(body: &Value) -> Vec<Section> {
@@ -625,12 +810,31 @@ fn read_canvas(body: &Value) -> Option<String> {
     Some(text(canvas, "/url")).filter(|url| text(canvas, "/type").starts_with("VIDEO") && url.starts_with("https://"))
 }
 
-async fn canvas(http: &reqwest::Client, session: &Session, uri: &str) -> Result<Vec<u8>> {
+async fn canvas(http: &reqwest::Client, session: &Session, uri: &str, folder: Option<PathBuf>) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
     let body = graphql(http, session, "canvas", HASH_CANVAS, json!({ "trackUri": uri })).await?;
     let Some(url) = read_canvas(&body) else { return Ok(Vec::new()) };
+    let folder = folder.map(|p| p.join("canvas"));
+    // by address, not by uri: the same song has one uri in the queue and sometimes another when it plays
+    let file = folder.as_ref().map(|p| p.join(format!("{:x}.mp4", Sha1::digest(&url))));
+    if let Some(file) = &file
+        && let Ok(mp4) = std::fs::read(file)
+    {
+        log::info!("canvas: from disk in {:?}", started.elapsed());
+        return Ok(mp4);
+    }
     let reply = http.get(url).timeout(Duration::from_secs(60)).send().await?.error_for_status()?;
     ensure!(reply.content_length().unwrap_or(0) <= MAX_CANVAS, "canvas too big");
-    Ok(reply.bytes().await?.to_vec())
+    let mp4 = reply.bytes().await?.to_vec();
+    log::info!("canvas: {} KB from the internet in {:?}", mp4.len() / 1024, started.elapsed());
+    if let (Some(folder), Some(file)) = (folder, file) {
+        // with no space on the TV the video plays all the same, it just isn't kept
+        if let Err(e) = std::fs::create_dir_all(&folder).and_then(|()| write_file(&file, &mp4)) {
+            log::warn!("canvas not kept: {e}");
+        }
+        prune(&folder, SAVED_CANVASES);
+    }
+    Ok(mp4)
 }
 
 fn at_ms(seconds: f64) -> u32 {
@@ -658,11 +862,10 @@ fn idle_lyrics(body: &Value) -> Lyrics {
 
 /// Spotify first; with `outside`, also looks for a source with word timing (the same path as the desktop app).
 async fn lyrics(session: &Session, song: &SongInfo, outside: bool, folder: Option<PathBuf>) -> Result<Lyrics> {
-    let spotify_code: Option<Value> = async {
-        let bytes = session.spclient().get_lyrics(&SpotifyId::from_base62(&song.id).ok()?).await.ok()?;
-        serde_json::from_slice(&bytes).ok()
-    }
-    .await;
+    let reply = session.spclient().get_lyrics(&SpotifyId::from_base62(&song.id)?).await;
+    // 404 is a song without lyrics; anything else is the internet or Spotify being down
+    let failed = reply.as_ref().err().filter(|e| e.kind != ErrorKind::NotFound).map(ToString::to_string);
+    let spotify_code: Option<Value> = reply.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     if outside && let Some(folder) = folder {
         let question = LyricsQuery {
             track_id: song.id.clone(),
@@ -693,16 +896,23 @@ async fn lyrics(session: &Session, song: &SongInfo, outside: bool, folder: Optio
             return Ok(Lyrics { verses: verses_from(&lines), synced: true, by_word, source: "Spotify".into() });
         }
     }
+    if let Some(err) = failed {
+        bail!(err);
+    }
     // a song without lyrics is not an error: it is ready and empty
     Ok(spotify_code.map(|body| idle_lyrics(&body)).unwrap_or_default())
 }
 
-/// Removes the oldest lyrics; the TV has little space.
 pub fn prune_lyrics(folder: &std::path::Path) {
-    let Ok(list) = std::fs::read_dir(folder.join("lyrics")) else { return };
+    prune(&folder.join("lyrics"), SAVED_LYRICS);
+}
+
+/// Removes the oldest files; the TV has little space.
+fn prune(folder: &std::path::Path, keep: usize) {
+    let Ok(list) = std::fs::read_dir(folder) else { return };
     let mut files: Vec<_> = list.flatten().filter_map(|a| Some((a.metadata().ok()?.modified().ok()?, a.path()))).collect();
     files.sort();
-    let left_over = files.len().saturating_sub(SAVED_LYRICS);
+    let left_over = files.len().saturating_sub(keep);
     for (_, file) in &files[..left_over] {
         let _ = std::fs::remove_file(file);
     }

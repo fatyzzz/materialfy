@@ -29,12 +29,7 @@ impl Interface {
         c.p.rounded(area, 48, Color::RGB(255, 255, 255))?;
         match &state.qr {
             Some(qr) => {
-                let dot = 460 / qr.side as i32;
-                let corner = (540 - dot * qr.side as i32) / 2;
-                for (i, _) in qr.dots.iter().enumerate().filter(|(_, dim)| **dim) {
-                    let (px, py) = ((i % qr.side) as i32, (i / qr.side) as i32);
-                    c.p.flat(rect_of(area.x + corner + px * dot, area.y + corner + py * dot, dot, dot), Color::RGB(16, 14, 22))?;
-                }
+                c.p.qr(qr, area)?;
                 c.p.text_centered(&qr.code, rect_of(xq, middle + 224, 540, 80), 64, Weight::Bold, TEXT)?;
                 c.p.text_centered("spotify.com/pair", rect_of(xq, middle + 306, 540, 40), 30, Weight::Normal, DIM_TEXT)?;
             }

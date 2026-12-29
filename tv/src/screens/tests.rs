@@ -5,6 +5,8 @@ use super::sheet::Action;
 use super::menu::MENU;
 use super::*;
 use crate::app_data::{ArtistPage, Load, Section};
+use crate::app_data::JamChange;
+use crate::social::Friend;
 use crate::spotify::QueueChange;
 
 fn card(uri: &str) -> Card {
@@ -159,7 +161,7 @@ fn adding_to_a_playlist_only_offers_mine() {
     let spot = i.sheets[0].options.iter().position(|o| matches!(o.action, Action::ChoosePlaylist(_))).unwrap();
     i.focus_sheet(spot);
     press(&mut i, &[Key::Ok]);
-    assert_eq!((i.sheets.len(), i.sheets[1].options.len()), (2, 1));
+    assert_eq!((i.sheets.len(), i.sheets[1].options.len()), (2, 2), "a nova e a minha");
     press(&mut i, &[Key::Back]);
     assert_eq!(i.sheets.len(), 1, "back brings the previous sheet");
     press(&mut i, &[Key::Ok, Key::Ok]);
@@ -481,4 +483,80 @@ fn choosing_a_device_moves_the_song() {
     i.show_devices();
     press(&mut i, &[Key::Down, Key::Ok]);
     assert!(matches!(&commands(&mut r)[..], [PlayerCommand::ShowDevices, PlayerCommand::MoveTo(id)] if id == "pc"));
+}
+
+#[test]
+fn a_folder_opens_returns_to_the_same_place_and_has_no_filter() {
+    let (mut i, _r) = interface();
+    let folder = "spotify:user:eu:folder:1";
+    i.app_data.lock().unwrap().library = Load::Loaded(Arc::new(vec![card("spotify:playlist:a"), card(folder)]));
+    i.go_to(Screen::Library);
+    i.library.grid.focus = 1;
+    press(&mut i, &[Key::Ok]);
+    assert!(matches!(i.shelf(), Load::Pending));
+    i.app_data.lock().unwrap().folder = (folder.into(), Load::Loaded(Arc::new(vec![card("spotify:playlist:b")])));
+    press(&mut i, &[Key::Up, Key::Ok]);
+    assert_eq!((i.screen, i.list.owner.uri.as_str()), (Screen::List, "spotify:playlist:b"));
+    press(&mut i, &[Key::Back, Key::Back]);
+    assert_eq!((i.screen, i.library.folders.len(), i.library.grid.focus), (Screen::Library, 0, 1));
+}
+
+#[test]
+fn the_dj_plays_directly() {
+    let (mut i, mut r) = interface();
+    i.open_card(card(crate::app_data::DJ));
+    assert_eq!(i.screen, Screen::NowPlaying);
+    assert!(matches!(&commands(&mut r)[..], [PlayerCommand::Play { track: None, .. }]));
+}
+
+#[test]
+fn a_new_playlist_starts_with_the_song() {
+    let (mut i, mut r) = interface();
+    i.options_for(Card { subtitle: "Banda".into(), ..card("spotify:track:x") });
+    while i.sheets[0].options[i.sheets[0].focus].action != Action::ChoosePlaylist("spotify:track:x".into()) {
+        i.key(Key::Down);
+    }
+    while r.try_recv().is_ok() {}
+    press(&mut i, &[Key::Ok, Key::Ok, Key::Down, Key::Ok]);
+    let Ok(PlayerCommand::Fetch(Request::CreatePlaylist(name, song))) = r.try_recv() else { panic!("not created") };
+    assert_eq!((name.as_str(), song.as_str(), i.sheets.len()), ("spotify:track:x", "spotify:track:x", 0));
+}
+
+#[test]
+fn friends_play_what_they_hear_and_leaving_a_jam_asks_first() {
+    let (mut i, mut r) = interface();
+    i.app_data.lock().unwrap().friends = Load::Loaded(Arc::new(vec![Friend { listening_to: card("spotify:track:m"), ..Default::default() }]));
+    i.go_to(Screen::Friends);
+    press(&mut i, &[Key::Right, Key::Ok]);
+    assert!(matches!(r.try_recv(), Ok(PlayerCommand::Fetch(Request::Jam(JamChange::Start)))));
+    i.app_data.lock().unwrap().jam = Load::Loaded(Arc::new(Some(Default::default())));
+    press(&mut i, &[Key::Ok]);
+    assert!(r.try_recv().is_err(), "only asks");
+    press(&mut i, &[Key::Down, Key::Ok]);
+    assert!(matches!(r.try_recv(), Ok(PlayerCommand::Fetch(Request::Jam(JamChange::Leave)))));
+    press(&mut i, &[Key::Left, Key::Ok]);
+    assert!(matches!(&commands(&mut r)[..], [PlayerCommand::Play { context, .. }] if context == "spotify:track:m"));
+}
+
+#[test]
+fn a_chat_only_sends_on_the_second_ok() {
+    use crate::chat::{Content, Chat, ChatMessage};
+    let (mut i, mut r) = interface();
+    let chat_open = Chat { id: "c".into(), messages: vec![ChatMessage { card: Some(card("spotify:track:m")), ..Default::default() }], ..Default::default() };
+    {
+        let mut app_data = i.app_data.lock().unwrap();
+        app_data.chats = Load::Loaded(Arc::new(vec![chat_open.clone()]));
+        app_data.chat_open = ("c".into(), Load::Loaded(Arc::new(chat_open)));
+    }
+    i.go_to(Screen::Friends);
+    press(&mut i, &[Key::Up, Key::Right, Key::Down, Key::Ok]);
+    assert!(matches!(r.try_recv(), Ok(PlayerCommand::Fetch(Request::Chat(id))) if id == "c"));
+    press(&mut i, &[Key::Right, Key::Ok]);
+    assert!(r.try_recv().is_err(), "the first OK only picks");
+    press(&mut i, &[Key::Right, Key::Left, Key::Ok]);
+    assert!(r.try_recv().is_err(), "changing the reply undoes the pick");
+    press(&mut i, &[Key::Ok]);
+    assert!(matches!(r.try_recv(), Ok(PlayerCommand::Fetch(Request::Say(id, Content::Texto(_)))) if id == "c"));
+    press(&mut i, &[Key::Up, Key::Ok]);
+    assert!(matches!(&commands(&mut r)[..], [PlayerCommand::Play { context, .. }] if context == "spotify:track:m"));
 }

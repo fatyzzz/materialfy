@@ -1,10 +1,11 @@
 //! Canvas: the short video Spotify puts behind some songs.
 //! A weak TV can't decode this live (the 2018 LG does 9 to 21 frames per second), so it is decoded once,
 //! slowly and off the screen thread, and only the middle band is kept, which is what a landscape screen shows.
+//! The first lap already shows while the frames come out; on a slow TV it runs in slow motion.
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use mp4::{Mp4Reader, TrackType};
@@ -23,6 +24,8 @@ const MAX_WIDTH: usize = if cfg!(webos) { 640 } else { 1080 };
 const MIN_WIDTH: usize = 320;
 /// Anything bigger is not a Canvas.
 const MAX_DURATION: Duration = Duration::from_secs(20);
+/// With this many ready the video fades in.
+const ENOUGH_TO_START: usize = 6;
 
 /// Y, U and V in sequence, already at the stored size.
 type Frame = Vec<u8>;
@@ -59,6 +62,9 @@ struct Loaded {
     measure: Measure,
     frames: Vec<Frame>,
     lap_s: f32,
+    /// frames the whole video should give; becomes the exact count at the end
+    expected: usize,
+    finished: bool,
 }
 
 pub struct Canvas {
@@ -70,6 +76,7 @@ pub struct Canvas {
     time_s: f32,
     /// fading in, from 0 to 1
     pub visible: f32,
+    born: Instant,
 }
 
 impl Drop for Canvas {
@@ -84,18 +91,20 @@ impl Canvas {
         let (deliver, stopped_at) = (ready.clone(), stop_all.clone());
         let thread = std::thread::Builder::new().name("canvas".into()).spawn(move || {
             yield_priority();
-            match decode_video(&mp4, &stopped_at) {
-                Ok(video) => {
-                    log::info!("canvas: {} frames of {}x{}", video.frames.len(), video.measure.width, video.measure.height);
-                    *deliver.lock().unwrap() = Some(video);
+            let started = Instant::now();
+            match decode_video(&mp4, &stopped_at, &deliver) {
+                Ok(frames) => log::info!("canvas: {frames} frames in {:?}", started.elapsed()),
+                Err(e) => {
+                    // halfway through it would freeze on the last frame
+                    *deliver.lock().unwrap() = None;
+                    log::info!("canvas: {e:#}");
                 }
-                Err(e) => log::info!("canvas: {e:#}"),
             }
         });
         if let Err(e) = thread {
             log::warn!("no thread for the canvas: {e}");
         }
-        Self { uri, ready, stop_all, textures: Vec::new(), time_s: 0.0, visible: 0.0 }
+        Self { uri, ready, stop_all, textures: Vec::new(), time_s: 0.0, visible: 0.0, born: Instant::now() }
     }
 
     /// The GPU forgot everything.
@@ -107,13 +116,24 @@ impl Canvas {
     pub fn draw_frame(&mut self, p: &mut Painter, dt: f32, playing: bool, alpha: f32) -> Result<bool> {
         let ready = self.ready.clone();
         let ready = ready.lock().unwrap();
-        let Some(video) = ready.as_ref() else { return Ok(false) };
+        let Some(video) = ready.as_ref().filter(|v| v.finished || v.frames.len() >= ENOUGH_TO_START.min(v.expected)) else { return Ok(false) };
         if playing {
-            self.time_s = (self.time_s + dt) % video.lap_s;
+            self.time_s += dt;
+            if video.finished {
+                self.time_s %= video.lap_s;
+            } else {
+                // waits for the next frame instead of going back to the start
+                let until = (video.frames.len() - 1) as f32 / video.expected as f32 * video.lap_s;
+                self.time_s = self.time_s.min(until);
+            }
+        }
+        if self.visible == 0.0 {
+            log::info!("canvas: showed up in {:?}", self.born.elapsed());
         }
         self.visible = (self.visible + dt * 1.6).min(1.0);
-        let place = self.time_s / video.lap_s * video.frames.len() as f32;
-        let current = place as usize % video.frames.len();
+        let total = if video.finished { video.frames.len() } else { video.expected };
+        let place = self.time_s / video.lap_s * total as f32;
+        let current = (place as usize).min(video.frames.len() - 1);
         let next_frame = (current + 1) % video.frames.len();
         let full_height = p.fullscreen();
         self.copy_scaled(p, video, current, full_height, alpha * self.visible)?;
@@ -170,7 +190,8 @@ fn yield_priority() {
     }
 }
 
-fn decode_video(mp4: &[u8], stop_all: &AtomicBool) -> Result<Loaded> {
+/// Hands over each frame as soon as it is out. Returns how many there were.
+fn decode_video(mp4: &[u8], stop_all: &AtomicBool, deliver: &Mutex<Option<Loaded>>) -> Result<usize> {
     let mut reader = Mp4Reader::read_header(Cursor::new(mp4), mp4.len() as u64)?;
     let track = reader.tracks().values().find(|t| t.track_type().is_ok_and(|t| t == TrackType::Video)).context("mp4 without video")?;
     let (id, total, duration) = (track.track_id(), track.sample_count(), track.duration());
@@ -180,10 +201,16 @@ fn decode_video(mp4: &[u8], stop_all: &AtomicBool) -> Result<Loaded> {
     // without NoFlush, videos with B-frames lose almost everything
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
     let mut h264_decoder = Decoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| anyhow!("{e}"))?;
-    let (mut frames, mut seen_list) = (Vec::new(), 0);
+    let expected = (total as usize).div_ceil(measure.step);
+    *deliver.lock().unwrap() = Some(Loaded { measure, frames: Vec::with_capacity(expected), lap_s: duration.as_secs_f32(), expected, finished: false });
+    let mut seen_list = 0;
     let mut store_result = |frame: &DecodedYUV| {
         if seen_list % measure.step == 0 {
-            frames.push(shrink(frame, measure));
+            // shrinks before locking: the screen uses the same lock
+            let small = shrink(frame, measure);
+            if let Some(video) = deliver.lock().unwrap().as_mut() {
+                video.frames.push(small);
+            }
         }
         seen_list += 1;
     };
@@ -199,8 +226,14 @@ fn decode_video(mp4: &[u8], stop_all: &AtomicBool) -> Result<Loaded> {
     for frame in h264_decoder.flush_remaining().map_err(|e| anyhow!("{e}"))? {
         store_result(&frame);
     }
-    ensure!(frames.len() > 1, "video without frames");
-    Ok(Loaded { measure, frames, lap_s: duration.as_secs_f32() })
+    let mut deliver = deliver.lock().unwrap();
+    let video = deliver.as_mut().context("video gone")?;
+    let how_many = video.frames.len();
+    // releases the lock before the error: the caller locks again to clean up
+    video.finished = how_many > 1;
+    drop(deliver);
+    ensure!(how_many > 1, "video without frames");
+    Ok(how_many)
 }
 
 /// mp4 puts the size before each piece; the decoder wants a marker.

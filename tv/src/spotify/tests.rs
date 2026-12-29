@@ -136,3 +136,17 @@ fn taking_over_keeps_the_same_song() {
     assert_eq!(where_from(PlayerCommand::PlayPause, &now).0, "spotify:track:a", "from the queue: it isn't in the list");
     assert_eq!(where_from(PlayerCommand::NextTrack, &now).0, list);
 }
+
+#[test]
+fn resumes_where_the_tv_closed_only_once() {
+    let file = std::env::temp_dir().join(format!("mftv-resume-{}.json", std::process::id()));
+    let mut before = State { user: "me".into(), uri: "spotify:track:a".into(), context: "spotify:playlist:p".into(), duration_ms: 200_000, shuffle: true, repeat_mode: RepeatMode::One, ..Default::default() };
+    before.set_position(61_000, false);
+    resume::store_result(&file, &before, Some((1_790_000_000_000, 60_500)));
+    let (lap, counted) = resume::load_from(&file, "me").unwrap();
+    assert_eq!(takeover_point(&PlayerCommand::PlayPause, &lap), ("spotify:playlist:p".into(), "spotify:track:a".into(), 61_000));
+    assert_eq!((lap.shuffle, lap.repeat_mode, counted), (true, RepeatMode::One, Some((1_790_000_000_000, 60_500))));
+    assert!(resume::load_from(&file, "me").is_none(), "the second launch was the person");
+    resume::store_result(&file, &before, None);
+    assert!(resume::load_from(&file, "another account").is_none());
+}

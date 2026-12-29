@@ -15,6 +15,7 @@ use crate::settings::Settings;
 use crate::app_data::{ArtistPage, Load, Card, AppData, RowStyle, Lyrics, Section, Verse};
 use crate::drawing::{Painter, icon};
 use crate::images::Images;
+use crate::social::{Friend, sample_jam};
 use crate::spotify::{Device, State, Queued};
 use crate::screens::{Interface, Key};
 
@@ -31,7 +32,7 @@ const TITLES: [(&str, &str); 9] = [
 ];
 
 const SCENES: &str = "sign-in,connecting,home,radio,shortcut,row,mini,hint,menu,options,lists,search,recents,result,nothing-found,library,filter,list,row-more,podcast,\
-artist,albums,playing,canvas,smart,verse,cover-only,opening,by-line,progress,queue,queue-more,sleep,rest,remote,devices,no-lyrics,paused,nothing-playing,sleeping,sleeping-queue,rest-paused,settings,lyrics-setting,choice,account,account-top,account-sign-out,loading,error,empty,offline,offline-later,close";
+artist,albums,playing,canvas,smart,verse,cover-only,opening,by-line,progress,queue,queue-more,sleep,rest,remote,devices,no-lyrics,lyrics-failed,rest-no-lyrics,paused,nothing-playing,sleeping,sleeping-queue,rest-paused,settings,lyrics-setting,choice,friends,friends-empty,friends-error,conversas,conversa,wrapped,wrapped-list,wrapped-cover,wrapped-panel,wrapped-facts,wrapped-year,jam,folder,new-playlist,account,account-top,account-sign-out,loading,error,empty,offline,offline-later,close";
 
 fn cards(kind: &str, how_many: usize, covers: &str) -> Vec<Card> {
     (0..how_many)
@@ -68,9 +69,9 @@ fn lyrics(by_word: bool) -> Lyrics {
 }
 
 /// MATERIALFY_TV_CANVAS=video.mp4 puts a video behind the Now Playing screen.
-fn test_canvas() -> (String, Load<Vec<u8>>) {
+fn test_canvas() -> Vec<(String, Load<Vec<u8>>)> {
     let mp4 = std::env::var("MATERIALFY_TV_CANVAS").ok().and_then(|file| std::fs::read(file).ok()).unwrap_or_default();
-    ("spotify:track:1".into(), Load::Loaded(Arc::new(mp4)))
+    vec![("spotify:track:1".into(), Load::Loaded(Arc::new(mp4)))]
 }
 
 fn full(covers: &str) -> AppData {
@@ -79,7 +80,9 @@ fn full(covers: &str) -> AppData {
     let ready = |kind: &str, how_many| Load::Loaded(Arc::new(cards(kind, how_many, covers)));
     let mut library = cards("playlist", 20, covers);
     library.extend(cards("album", 6, covers));
+    library.insert(2, Card { uri: FOLDER.into(), title: "Viagens".into(), subtitle: "Folder".into(), ..Default::default() });
     library.insert(0, Card { uri: "spotify:user:me:collection".into(), title: "Liked songs".into(), subtitle: "Everything you liked".into(), count: 1284, ..Default::default() });
+    let chats = crate::chat::samples(|i| format!("file://{covers}/{i}.jpg"));
     AppData {
         home: Load::Loaded(Arc::new(vec![
             block("Your top songs", RowStyle::Radio, "track", 6),
@@ -100,9 +103,26 @@ fn full(covers: &str) -> AppData {
         current: ("spotify:track:1".into(), Load::Loaded(Arc::new(cards("track", 2, covers).remove(1)))),
         queue: (Vec::new(), ready("track", 9)),
         canvas: test_canvas(),
+        video_clip: ("spotify:track:1".into(), "spotify:track:2".into()),
         top_played: ("SHORT_TERM".into(), Load::Loaded(Arc::new((cards("artist", 8, covers), cards("track", 8, covers))))),
+        folder: (FOLDER.into(), ready("playlist", 5)),
+        friends: Load::Loaded(Arc::new(friends(covers))),
+        wrapped: Load::Loaded(Arc::new(crate::wrapped::example(|i| format!("file://{covers}/{i}.jpg")))),
+        chats: Load::Loaded(Arc::new(chats.clone())),
+        chat_open: ("1".into(), Load::Loaded(Arc::new(chats[0].clone()))),
+        jam: Load::Loaded(Arc::default()),
+        avoided: Default::default(),
         notice: None,
     }
+}
+
+const FOLDER: &str = "spotify:user:eu:folder:1";
+
+fn friends(covers: &str) -> Vec<Friend> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let people = [("Bia Nogueira", 2), ("Rafa", 25), ("Aunt Celia", 190), ("Jonathan Peter Albuquerque Cavalcanti", 1500), ("Lu", 4000), ("Tiago", 9000), ("Nanda", 9100), ("Caio", 9200)];
+    let songs = cards("track", people.len(), covers);
+    people.into_iter().zip(songs).enumerate().map(|(i, ((name, min), listening_to))| Friend { name: name.into(), photo: format!("file://{covers}/{}.jpg", (i + 2) % 6), at: now - min * 60_000, listening_to }).collect()
 }
 
 fn sample_listening() -> Vec<u32> {
@@ -119,7 +139,7 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
     e.queue = (0..9).map(|i| Queued { uri: format!("spotify:track:{i}"), suggested: scene == "smart" && i % 3 == 1, ..Default::default() }).collect();
     e.smart = scene == "smart";
     e.set_position(13_800, true);
-    let settings_down_to = |n: usize| [vec![V, B, B, B, B, O], vec![B; n]].concat();
+    let settings_down_to = |n: usize| [vec![V, B, B, B, B, B, O], vec![B; n]].concat();
     let playing = |tail: &[Key]| [&[V, B, B, B, O], tail].concat();
     let keys: Vec<Key> = match scene {
         "home" => vec![D],
@@ -140,7 +160,7 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
         "podcast" => vec![O, D, B],
         "artist" => vec![B, B, B, B, B, B, B, D, O, B, B],
         "albums" => vec![B, B, B, B, B, B, B, D, O, D, C, D, B, D],
-        "nothing-playing" | "playing" | "canvas" | "by-line" | "rest" | "rest-paused" | "no-lyrics" | "paused" | "remote" => playing(&[]),
+        "nothing-playing" | "playing" | "canvas" | "by-line" | "rest" | "rest-paused" | "no-lyrics" | "lyrics-failed" | "rest-no-lyrics" | "paused" | "remote" => playing(&[]),
         "progress" => playing(&[C]),
         "verse" => playing(&[]),
         "devices" => playing(&[B, D, O]),
@@ -152,11 +172,23 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
         "sleep" => playing(&[Menu, B, B, O, B]),
         "sleeping" | "sleeping-queue" => playing(&[Menu, B, B, O, B, O]),
         "settings" => settings_down_to(0),
-        "lyrics-setting" => settings_down_to(4),
-        "account" => [vec![V, B, B, B, B, B, O], vec![B, D]].concat(),
-        "account-top" => vec![V, B, B, B, B, B, O, B, B, D],
-        "account-sign-out" => vec![V, B, B, B, B, B, O, O],
-        "choice" => [settings_down_to(9), vec![O]].concat(),
+        "lyrics-setting" => settings_down_to(6),
+        "account" => [vec![V, B, B, B, B, B, B, O], vec![B, D]].concat(),
+        "account-top" => vec![V, B, B, B, B, B, B, O, B, B, D],
+        "account-sign-out" => vec![V, B, B, B, B, B, B, O, O],
+        "friends" | "friends-empty" | "friends-error" => vec![V, B, B, B, B, O, B],
+        "wrapped" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O],
+        "wrapped-list" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O, D, B],
+        "wrapped-cover" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O, D, D],
+        "wrapped-panel" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O, D, D, D],
+        "wrapped-facts" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O, D, D, D, D],
+        "wrapped-year" => vec![V, B, B, B, B, B, B, O, B, B, D, D, D, D, O, D, D, D, D, D],
+        "conversas" => vec![V, B, B, B, B, O, C, D, B],
+        "conversa" => vec![V, B, B, B, B, O, C, D, B, O, O],
+        "jam" => vec![V, B, B, B, B, O, D],
+        "folder" => vec![V, B, B, O],
+        "new-playlist" => playing(&[Menu, B, B, B, B, O, O]),
+        "choice" => [settings_down_to(11), vec![O]].concat(),
         "empty" => vec![V, B, B, O, C, D, D, D, D],
         "error" | "offline" => vec![],
         "close" => vec![V, V],
@@ -166,7 +198,8 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
         "sign-in" => e = State { notice_text: String::new(), qr: Some(crate::sign_in::example()), ..Default::default() },
         "connecting" => e = State { notice_text: "Connecting…".into(), ..Default::default() },
         "by-line" => d.lyrics.1 = Load::Loaded(Arc::new(lyrics(false))),
-        "no-lyrics" | "sleeping-queue" | "smart" => d.lyrics.1 = Load::Loaded(Arc::default()),
+        "lyrics-failed" => d.lyrics.1 = Load::Failed,
+        "no-lyrics" | "rest-no-lyrics" | "sleeping-queue" | "smart" => d.lyrics.1 = Load::Loaded(Arc::default()),
         "paused" | "rest-paused" => e.set_position(13_800, false),
         "nothing-found" => d.search = ("x".into(), Load::Loaded(Arc::default())),
         "loading" => d.home = Load::Pending,
@@ -182,6 +215,9 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
             d.home = Load::Loaded(Arc::new(vec![Section { title: "Podcasts".into(), cards: cards("show", 9, covers), ..Default::default() }]));
             d.tracks = ("spotify:show:0".into(), Load::Loaded(Arc::new(cards("episode", 12, covers))));
         }
+        "friends-empty" => d.friends = Load::Loaded(Arc::default()),
+        "friends-error" => d.friends = Load::Failed,
+        "jam" => d.jam = Load::Loaded(Arc::new(Some(sample_jam(|i| format!("file://{covers}/{i}.jpg"))))),
         "artist" => d.tracks.0 = "spotify:artist:1".into(),
         _ => {}
     }
@@ -193,6 +229,9 @@ fn set_up(scene: &str, covers: &str, screen: &mut Interface, state: &Mutex<State
     }
     for key in keys {
         screen.key(key);
+    }
+    if scene == "folder" {
+        screen.pick_in_library(3);
     }
     if scene == "account-top" {
         screen.focus_top_played(2);

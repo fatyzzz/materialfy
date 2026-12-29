@@ -1,6 +1,9 @@
 mod settings;
 mod canvas;
+mod chat;
+mod video_clip;
 mod collection;
+mod play_count;
 mod app_data;
 #[cfg(debug_assertions)]
 mod demo;
@@ -10,10 +13,16 @@ mod graphql;
 mod language;
 mod images;
 mod gamepad;
+mod memory;
 mod playlist;
+mod proto;
+mod wrapped;
 mod output;
+mod social;
 mod spotify;
 mod screens;
+mod crossfade;
+mod preview;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -152,7 +161,13 @@ fn start_log() {
     if cfg!(target_os = "android") {
         folders.extend(spotify::writable_folder());
     }
-    if let Some(file) = folders.iter().find_map(|folder| std::fs::File::create(folder.join("materialfy-tv.log")).ok()) {
+    let open_card = |folder: &std::path::PathBuf| {
+        let file = folder.join("materialfy-tv.log");
+        // if the TV closed the app, the reason is in the previous one
+        let _ = std::fs::rename(&file, folder.join("materialfy-tv.previous.log"));
+        std::fs::File::create(file).ok()
+    };
+    if let Some(file) = folders.iter().find_map(open_card) {
         log.target(env_logger::Target::Pipe(Box::new(file)));
     }
     let _ = log.try_init();
@@ -160,6 +175,7 @@ fn start_log() {
 
 /// The whole app; returns when it closes. false: closed with an error (it's in the log).
 pub fn start_app() -> bool {
+    memory::prepare();
     start_log();
     std::panic::set_hook(Box::new(|spot| log::error!("{spot}")));
     let end = run_loop();
@@ -195,7 +211,7 @@ impl Frames {
         self.late += u32::from(spent > CALM);
         self.total += 1;
         if self.since.elapsed() > COUNT_FRAMES {
-            log::info!("frames: {} in 1 min, average {:.1} ms, worst {:.0} ms, {} above 33 ms", self.total, self.media_ms, self.worst_ms, self.late);
+            log::info!("frames: {} in 1 min, average {:.1} ms, worst {:.0} ms, {} above 33 ms; {}", self.total, self.media_ms, self.worst_ms, self.late, memory::summary());
             *self = Self { media_ms: self.media_ms, ..Self::new_value() };
         }
     }
@@ -243,6 +259,7 @@ fn run_loop() -> Result<()> {
     let folder = spotify::writable_folder();
     let settings = Settings::load_from(folder.as_deref());
     let clock = output::Clock::default();
+    clock.fit_rows(&settings);
     let mut interface = Interface::new(tx, state.clone(), app_data.clone(), clock.clone(), folder.clone(), settings.clone());
     #[cfg(debug_assertions)]
     let set_pace = std::env::var("MATERIALFY_TV_DEMO").is_ok_and(|d| d == "play");
@@ -271,6 +288,9 @@ fn run_loop() -> Result<()> {
     let mut frames = Frames::new_value();
     let mut held = 0;
     let mut gamepad = Gamepad::default();
+    // the TV also asks to close when short on memory: then the music comes back by itself
+    let mut person_closed = false;
+    let mut watcher = memory::Watcher::new_value();
     'app: loop {
         let frame = Instant::now();
         let mut touched = false;
@@ -282,17 +302,20 @@ fn run_loop() -> Result<()> {
                     held = if due_repeat { held + 1 } else { 0 };
                     let close = if key == Key::Ok { interface.press_ok(due_repeat) } else { interface.hold_arrow(key, held) };
                     if close {
+                        person_closed = true;
                         break 'app;
                     }
                 }
                 SignIn::OkReleased => {
                     if interface.release_ok() {
+                        person_closed = true;
                         break 'app;
                     }
                 }
                 SignIn::Pointer(x, y, click) => {
                     let (x, y) = painter.pointed(x, y);
                     if interface.point_at(x, y, click) {
+                        person_closed = true;
                         break 'app;
                     }
                 }
@@ -305,6 +328,12 @@ fn run_loop() -> Result<()> {
         }
         let dt = before.elapsed().as_secs_f32().min(0.1);
         before = frame;
+        if watcher.was_pressed() {
+            log::warn!("low memory, dropping covers and video: {}", memory::summary());
+            images.drop_off_screen();
+            interface.drop_canvas();
+            memory::give_back();
+        }
         let arrived = images.rx(painter.creator())?;
         let mut pace = interface.draw_frame(&mut painter, &mut images, dt)?;
         if arrived || touched || gamepad.holding() {
@@ -330,6 +359,9 @@ fn run_loop() -> Result<()> {
     drop(interface);
     let _ = close.send(());
     let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), session).await });
+    if person_closed {
+        spotify::forget_resume();
+    }
     rt.shutdown_timeout(Duration::from_secs(1));
     Ok(())
 }

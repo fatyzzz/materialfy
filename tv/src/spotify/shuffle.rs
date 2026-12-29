@@ -41,7 +41,8 @@ pub(super) fn shuffle_step(now: &State) -> ShuffleStep {
     match (now.shuffle, now.smart) {
         (false, _) => ShuffleStep::TurnOn,
         (true, true) if !now.suggested => ShuffleStep::Back,
-        (true, false) if now.context.starts_with("spotify:playlist:") => ShuffleStep::Enhance,
+        // the DJ is nothing but suggestions already
+        (true, false) if now.context.starts_with("spotify:playlist:") && now.context != app_data::DJ => ShuffleStep::Enhance,
         _ => ShuffleStep::TurnOff,
     }
 }
