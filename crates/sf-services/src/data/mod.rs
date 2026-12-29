@@ -7,6 +7,8 @@ pub mod album_overview;
 pub mod artist_overview;
 /// Canvas трека через GraphQL-шлюз (сохранённый запрос canvas)
 pub mod canvas;
+/// сообщения Spotify: чтение и отправка
+pub mod chat;
 /// коллекция через сессию: «Любимые треки», альбомы, подписки, сохранение и проверка
 pub mod collection_session;
 /// атомарная запись файлов
@@ -45,3 +47,5 @@ pub mod route;
 pub mod stats;
 /// подписи, склонения, разница списков
 pub mod text;
+/// protobuf по номерам полей, без .proto
+pub mod wire;

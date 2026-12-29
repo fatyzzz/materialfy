@@ -1,4 +1,5 @@
-// Social — mirror of SocialService: friend activity (friends: FriendActivity keys) and the Jam the account is in
+// Social — mirror of SocialService: friend activity (friends: FriendActivity keys), messages (chats: Chat keys,
+// messages: ChatMessage keys of the open chatId) and the Jam the account is in
 // (jam: Jam keys with members; {} — none).
 use std::pin::Pin;
 use std::sync::Arc;
@@ -28,6 +29,13 @@ pub mod qobject {
         #[qproperty(bool, friends_loaded, cxx_name = "friendsLoaded", READ, NOTIFY = friends_state_changed)]
         #[qproperty(bool, friends_loading, cxx_name = "friendsLoading", READ, NOTIFY = friends_state_changed)]
         #[qproperty(QString, friends_error, cxx_name = "friendsError", READ, NOTIFY = friends_state_changed)]
+        #[qproperty(QList_QVariant, chats, READ, NOTIFY = chats_changed)]
+        #[qproperty(bool, chats_loaded, cxx_name = "chatsLoaded", READ, NOTIFY = chats_changed)]
+        #[qproperty(QString, chats_error, cxx_name = "chatsError", READ, NOTIFY = chats_changed)]
+        #[qproperty(QString, chat_id, cxx_name = "chatId", READ, NOTIFY = chat_changed)]
+        #[qproperty(QList_QVariant, messages, READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, chat_busy, cxx_name = "chatBusy", READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, chat_error, cxx_name = "chatError", READ, NOTIFY = chat_changed)]
         #[qproperty(QMap_QString_QVariant, jam, READ, NOTIFY = jam_changed)]
         #[qproperty(bool, in_jam, cxx_name = "inJam", READ, NOTIFY = jam_changed)]
         #[qproperty(bool, jam_checked, cxx_name = "jamChecked", READ, NOTIFY = jam_state_changed)]
@@ -42,6 +50,12 @@ pub mod qobject {
         #[cxx_name = "friendsStateChanged"]
         fn friends_state_changed(self: Pin<&mut Social>);
         #[qsignal]
+        #[cxx_name = "chatsChanged"]
+        fn chats_changed(self: Pin<&mut Social>);
+        #[qsignal]
+        #[cxx_name = "chatChanged"]
+        fn chat_changed(self: Pin<&mut Social>);
+        #[qsignal]
         #[cxx_name = "jamChanged"]
         fn jam_changed(self: Pin<&mut Social>);
         #[qsignal]
@@ -52,6 +66,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "refreshFriends"]
         fn refresh_friends(self: &Social, force: bool);
+        /// Re-read the chat list and the open chat.
+        #[qinvokable]
+        #[cxx_name = "refreshChats"]
+        fn refresh_chats(self: &Social);
+        /// Open a chat; "" closes it.
+        #[qinvokable]
+        #[cxx_name = "openChat"]
+        fn open_chat(self: &Social, id: &QString);
+        /// Send a text, or a spotify: URI as a card, to the open chat.
+        #[qinvokable]
+        #[cxx_name = "sendMessage"]
+        fn send_message(self: &Social, content: &QString);
         #[qinvokable]
         #[cxx_name = "refreshJam"]
         fn refresh_jam(self: &Social);
@@ -84,6 +110,13 @@ pub struct SocialRust {
     friends_loaded: bool,
     friends_loading: bool,
     friends_error: QString,
+    chats: QVariantList,
+    chats_loaded: bool,
+    chats_error: QString,
+    chat_id: QString,
+    messages: QVariantList,
+    chat_busy: bool,
+    chat_error: QString,
     jam: QVariantMap,
     in_jam: bool,
     jam_checked: bool,
@@ -94,6 +127,18 @@ pub struct SocialRust {
 impl qobject::Social {
     fn refresh_friends(&self, force: bool) {
         ctx().services.social.refresh_friends(force);
+    }
+
+    fn refresh_chats(&self) {
+        ctx().services.social.refresh_chats();
+    }
+
+    fn open_chat(&self, id: &QString) {
+        ctx().services.social.open_chat(&id.to_string());
+    }
+
+    fn send_message(&self, content: &QString) {
+        ctx().services.social.send_message(&content.to_string());
     }
 
     fn refresh_jam(&self) {
@@ -130,12 +175,22 @@ impl qobject::Social {
         let friends_state = prev.friends_loaded != next.friends_loaded
             || prev.friends_loading != next.friends_loading
             || prev.friends_error != next.friends_error;
+        let chat_list = !Arc::ptr_eq(&prev.chats, &next.chats);
+        let chats = chat_list || prev.chats_loaded != next.chats_loaded || prev.chats_error != next.chats_error;
+        let messages = !Arc::ptr_eq(&prev.messages, &next.messages);
+        let chat = messages || prev.chat_id != next.chat_id || prev.chat_busy != next.chat_busy || prev.chat_error != next.chat_error;
         let jam = prev.jam != next.jam;
         let jam_state =
             prev.jam_checked != next.jam_checked || prev.jam_busy != next.jam_busy || prev.jam_error != next.jam_error;
         let mut this = self.as_mut().rust_mut();
         if friends {
             this.friends = to_qlist(&next.friends);
+        }
+        if chat_list {
+            this.chats = to_qlist(&next.chats);
+        }
+        if messages {
+            this.messages = to_qlist(&next.messages);
         }
         if jam {
             this.jam = next.jam.as_ref().map(to_qmap).unwrap_or_default();
@@ -147,6 +202,12 @@ impl qobject::Social {
         }
         if friends_state {
             self.as_mut().friends_state_changed();
+        }
+        if chats {
+            self.as_mut().chats_changed();
+        }
+        if chat {
+            self.as_mut().chat_changed();
         }
         if jam {
             self.as_mut().jam_changed();
@@ -160,6 +221,11 @@ impl qobject::Social {
         this.friends_loaded = snapshot.friends_loaded;
         this.friends_loading = snapshot.friends_loading;
         this.friends_error = QString::from(snapshot.friends_error.as_str());
+        this.chats_loaded = snapshot.chats_loaded;
+        this.chats_error = QString::from(snapshot.chats_error.as_str());
+        this.chat_id = QString::from(snapshot.chat_id.as_str());
+        this.chat_busy = snapshot.chat_busy;
+        this.chat_error = QString::from(snapshot.chat_error.as_str());
         this.jam_checked = snapshot.jam_checked;
         this.jam_busy = snapshot.jam_busy;
         this.jam_error = QString::from(snapshot.jam_error.as_str());
@@ -172,6 +238,8 @@ impl cxx_qt::Initialize for qobject::Social {
         let snapshot = watch.borrow_and_update().clone();
         let mut this = self.as_mut().rust_mut();
         this.friends = to_qlist(&snapshot.friends);
+        this.chats = to_qlist(&snapshot.chats);
+        this.messages = to_qlist(&snapshot.messages);
         this.jam = snapshot.jam.as_ref().map(to_qmap).unwrap_or_default();
         this.in_jam = snapshot.jam.is_some();
         Self::copy_state(&mut this, &snapshot);

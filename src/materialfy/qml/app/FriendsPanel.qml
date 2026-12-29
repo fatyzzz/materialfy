@@ -22,6 +22,7 @@ SmoothFlickable {
         running: root.shown && root.signedIn
         onTriggered: {
             Social.refreshFriends(false)
+            Social.refreshChats()
             root.now = Date.now()
         }
     }
@@ -50,6 +51,12 @@ SmoothFlickable {
         JamCard {
             visible: root.signedIn
             Layout.fillWidth: true
+        }
+
+        ChatSection {
+            visible: root.signedIn
+            Layout.fillWidth: true
+            now: root.now
         }
 
         // Шапка «Активность друзей»
