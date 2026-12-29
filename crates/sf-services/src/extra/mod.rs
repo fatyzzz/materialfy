@@ -7,6 +7,8 @@ pub mod connect;
 pub mod feed;
 /// панель «Сейчас играет» и медиаклавиши (fastframe-now-playing)
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod discord;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod media;
 /// группы сидов радио
 pub mod seeds;
