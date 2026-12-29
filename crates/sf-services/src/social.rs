@@ -11,6 +11,10 @@
 //!   Playback and the shared queue are the host device's connect-state: guests' additions reach Spirc of the host
 //!   (this computer) or the cluster of the remote host, and show up in the queue as any other.
 //!
+//! * Friend activity, the phone app's service — `POST listening-activity/v1/feed` (protobuf): people the buddylist
+//!   leaves out show up only there (checked live 2026-12: 2 friends against an empty buddylist). Both are merged.
+//! * Messages — data::chat.
+//!
 //! Checked live (2026-10, Premium): buddylist answers `{"friends":[…]}`; a Jam was started, read, joined by its
 //! token, shared (201 with shareable_url), left and ended, and pushes NEW_SESSION / SESSION_DELETED came.
 use std::collections::HashMap;
@@ -27,7 +31,8 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
 
 use crate::auth::{AuthEvent, AuthService};
-use crate::data::{persisted, route};
+use crate::data::chat::{Chat, ChatMessage};
+use crate::data::{chat, home_feed, persisted, route, wire};
 use crate::lock;
 
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -100,6 +105,15 @@ pub struct SocialSnapshot {
     pub friends_loaded: bool,
     pub friends_loading: bool,
     pub friends_error: String,
+    pub chats: Arc<Vec<Chat>>,
+    pub chats_loaded: bool,
+    pub chats_error: String,
+    /// the open chat ("" — none) and its messages
+    pub chat_id: String,
+    pub messages: Arc<Vec<ChatMessage>>,
+    /// a chat is being read or a message is on its way
+    pub chat_busy: bool,
+    pub chat_error: String,
     pub jam: Option<Jam>,
     /// the current Jam was checked at least once
     pub jam_checked: bool,
@@ -111,6 +125,8 @@ pub struct SocialSnapshot {
 #[derive(Default)]
 struct State {
     friends_at: Option<Instant>,
+    /// (name, avatar) by user id
+    profiles: HashMap<String, (String, String)>,
     /// invite short links by join token
     links: HashMap<String, String>,
     /// session (username + device) whose pushes are listened to
@@ -181,6 +197,76 @@ impl SocialService {
                     }
                     Err(error) => s.friends_error = error,
                 }
+            });
+        });
+    }
+
+    /// Re-read the chat list and the open chat.
+    pub fn refresh_chats(&self) {
+        self.spawn(|me| async move {
+            let result = match me.wait_session().await {
+                Some(session) => me.chats(&session).await,
+                None => Err(not_ready()),
+            };
+            me.snapshot.send_if_modified(|s| {
+                let before = (s.chats_loaded, s.chats.clone(), s.chats_error.clone());
+                match result {
+                    Ok(chats) => {
+                        (s.chats_loaded, s.chats_error) = (true, String::new());
+                        if *s.chats != chats {
+                            s.chats = Arc::new(chats);
+                        }
+                    }
+                    Err(error) => s.chats_error = error,
+                }
+                before != (s.chats_loaded, s.chats.clone(), s.chats_error.clone())
+            });
+        });
+        let open = self.snapshot.borrow().chat_id.clone();
+        if !open.is_empty() {
+            self.read_chat(open, None);
+        }
+    }
+
+    /// Open a chat ("" closes it).
+    pub fn open_chat(&self, id: &str) {
+        self.snapshot.send_modify(|s| {
+            (s.chat_id, s.messages, s.chat_error, s.chat_busy) = (id.to_owned(), Arc::default(), String::new(), !id.is_empty());
+        });
+        if !id.is_empty() {
+            self.read_chat(id.to_owned(), None);
+        }
+    }
+
+    /// Send a text, or a spotify: URI as a card, to the open chat.
+    pub fn send_message(&self, content: &str) {
+        let (content, id) = (content.trim().to_owned(), self.snapshot.borrow().chat_id.clone());
+        if content.is_empty() || id.is_empty() {
+            return;
+        }
+        self.snapshot.send_modify(|s| (s.chat_busy, s.chat_error) = (true, String::new()));
+        self.read_chat(id, Some(content));
+    }
+
+    /// Reads the chat, after sending `content` when there is some.
+    fn read_chat(&self, id: String, content: Option<String>) {
+        self.spawn(|me| async move {
+            let result = match me.wait_session().await {
+                Some(session) => me.chat(&session, &id, content).await,
+                None => Err(not_ready()),
+            };
+            me.snapshot.send_if_modified(|s| {
+                // another chat was opened meanwhile
+                if s.chat_id != id {
+                    return false;
+                }
+                let before = (std::mem::take(&mut s.chat_busy), s.messages.clone(), s.chat_error.clone());
+                match result {
+                    Ok(messages) if *s.messages != messages => s.messages = Arc::new(messages),
+                    Ok(_) => {}
+                    Err(error) => s.chat_error = error,
+                }
+                before != (false, s.messages.clone(), s.chat_error.clone())
             });
         });
     }
@@ -366,6 +452,119 @@ impl SocialService {
     }
 
     async fn friends(&self, session: &Session) -> Result<Vec<FriendActivity>, String> {
+        let (feed, buddies) = tokio::join!(self.activity_feed(session), self.buddylist(session));
+        let (mut friends, buddies) = match (feed, buddies) {
+            (Err(_), Err(error)) => return Err(error),
+            (feed, buddies) => (feed.unwrap_or_default(), buddies.unwrap_or_default()),
+        };
+        // the buddylist knows more about the same play (artist and album links), the feed is fresher
+        for buddy in buddies {
+            match friends.iter_mut().find(|friend| friend.user_uri == buddy.user_uri) {
+                Some(friend) if buddy.timestamp >= friend.timestamp || buddy.track_uri == friend.track_uri => *friend = buddy,
+                Some(_) => {}
+                None => friends.push(buddy),
+            }
+        }
+        friends.sort_by_key(|friend| std::cmp::Reverse(friend.timestamp));
+        Ok(friends)
+    }
+
+    async fn activity_feed(&self, session: &Session) -> Result<Vec<FriendActivity>, String> {
+        // the service turns an empty body away
+        let plays = parse_feed(&self.post(session, "/listening-activity/v1/feed", vec![8, 0]).await?);
+        let uris = plays.iter().flat_map(|play| [play.track_uri.clone(), play.context_uri.clone()]).collect();
+        let (cards, profiles) = tokio::join!(self.cards(session, uris), self.profiles(session, plays.iter().map(|play| play.user_uri.clone())));
+        Ok(plays
+            .into_iter()
+            .filter_map(|mut play| {
+                let track = cards.get(&play.track_uri)?;
+                (play.name, play.avatar) = profiles.get(chat::user_id(&play.user_uri)).cloned().unwrap_or_default();
+                (play.track, play.artist, play.cover) = (track.title.clone(), track.subtitle.clone(), track.cover.clone());
+                play.context = cards.get(&play.context_uri).map(|card| card.title.clone()).unwrap_or_default();
+                Some(play)
+            })
+            .collect())
+    }
+
+    async fn chats(&self, session: &Session) -> Result<Vec<Chat>, String> {
+        let me = session.username();
+        let mut chats = chat::parse_list(&self.post(session, chat::LIST, chat::list_request()).await?, chat::user_id(&me));
+        self.fill_chats(session, &mut chats).await;
+        Ok(chats)
+    }
+
+    async fn chat(&self, session: &Session, id: &str, content: Option<String>) -> Result<Vec<ChatMessage>, String> {
+        if let Some(content) = content {
+            self.post(session, chat::SEND, chat::send_request(id, &content)).await.map_err(|_| mf_i18n::t("Couldn't send the message"))?;
+        }
+        let me = session.username();
+        let read = chat::parse(&self.post(session, chat::READ, chat::read_request(id)).await?, chat::user_id(&me));
+        let mut chats = vec![read.ok_or_else(|| mf_i18n::t("Couldn't load the messages"))?];
+        self.fill_chats(session, &mut chats).await;
+        Ok(chats.pop().map(|chat| chat.messages).unwrap_or_default())
+    }
+
+    /// Names, avatars and what the shared links point to.
+    async fn fill_chats(&self, session: &Session, chats: &mut [Chat]) {
+        let people: Vec<String> =
+            chats.iter().flat_map(|chat| chat.members.iter().chain(chat.messages.iter().map(|message| &message.author))).cloned().collect();
+        let shared = chats.iter().flat_map(|chat| &chat.messages).filter(|message| message.kind == "share").map(|message| message.uri.clone()).collect();
+        let (profiles, cards) = tokio::join!(self.profiles(session, people.into_iter()), self.cards(session, shared));
+        for chat in chats {
+            let others: Vec<&(String, String)> = chat.members.iter().filter_map(|id| profiles.get(id)).collect();
+            if chat.name.is_empty() {
+                chat.name = others.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+            }
+            chat.avatar = others.first().map(|(_, avatar)| avatar.clone()).unwrap_or_default();
+            for message in &mut chat.messages {
+                if let Some((name, _)) = profiles.get(&message.author) {
+                    message.author = name.clone();
+                }
+                if let Some(card) = cards.get(&message.uri) {
+                    (message.title, message.subtitle, message.cover) = (card.title.clone(), card.subtitle.clone(), card.cover.clone());
+                }
+            }
+        }
+    }
+
+    /// Titles and covers by URI; without them the lines still show.
+    async fn cards(&self, session: &Session, mut uris: Vec<String>) -> HashMap<String, home_feed::FeedCard> {
+        uris.retain(|uri| !uri.is_empty());
+        uris.sort();
+        uris.dedup();
+        if uris.is_empty() {
+            return HashMap::new();
+        }
+        match home_feed::lookup(&self.auth.api().http(), session, &uris).await {
+            Ok(cards) => cards.into_iter().map(|card| (card.uri.clone(), card)).collect(),
+            Err(error) => {
+                tracing::debug!("titles not read: {error:#}");
+                HashMap::new()
+            }
+        }
+    }
+
+    /// (name, avatar) by user id, read once per run.
+    async fn profiles(&self, session: &Session, ids: impl Iterator<Item = String>) -> HashMap<String, (String, String)> {
+        let mut ids: Vec<String> = ids.map(|id| chat::user_id(&id).to_owned()).filter(|id| !id.is_empty()).collect();
+        ids.sort();
+        ids.dedup();
+        let known = lock(&self.state).profiles.clone();
+        let missing = ids.iter().filter(|id| !known.contains_key(*id));
+        let read = futures::future::join_all(missing.map(|id| async move {
+            let path = format!("/user-profile-view/v3/profile/{}?playlist_limit=0&artist_limit=0", encode(id));
+            let reply = self.request(session, Method::GET, &path, None).await.ok().filter(Reply::ok)?;
+            let profile = reply.json();
+            let name = Some(text(&profile, "/name")).filter(|name| !name.is_empty()).unwrap_or_else(|| id.clone());
+            Some((id.clone(), (name, secure(text(&profile, "/image_url")))))
+        }))
+        .await;
+        let mut state = lock(&self.state);
+        state.profiles.extend(read.into_iter().flatten());
+        ids.into_iter().map(|id| (id.clone(), state.profiles.get(&id).cloned().unwrap_or((id, String::new())))).collect()
+    }
+
+    async fn buddylist(&self, session: &Session) -> Result<Vec<FriendActivity>, String> {
         let reply = self.request(session, Method::GET, "/presence-view/v1/buddylist", None).await?;
         if !reply.ok() {
             tracing::warn!("friend activity not read: {}", reply.describe());
@@ -391,8 +590,23 @@ impl SocialService {
         token_in_page(&response.text().await.ok()?)
     }
 
-    /// A spclient request with the session's token; the status and body come back as they are.
+    /// A protobuf POST; anything but 2xx is an error.
+    async fn post(&self, session: &Session, path: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        let reply = self.exchange(session, Method::POST, path, Some(Body::Protobuf(body))).await?;
+        if !reply.ok() {
+            // the answer may carry messages: only its status goes to the log
+            tracing::warn!("{path}: {}", reply.status);
+            return Err(mf_i18n::t("Couldn't reach Spotify"));
+        }
+        Ok(reply.body)
+    }
+
     async fn request(&self, session: &Session, method: Method, path: &str, body: Option<Value>) -> Result<Reply, String> {
+        self.exchange(session, method, path, body.map(Body::Json)).await
+    }
+
+    /// A spclient request with the session's token; the status and body come back as they are.
+    async fn exchange(&self, session: &Session, method: Method, path: &str, body: Option<Body>) -> Result<Reply, String> {
         let attempt = async {
             let token = session.login5().auth_token().await.map_err(|error| format!("login5: {error}"))?;
             let base = session.spclient().base_url().await.map_err(|error| format!("spclient: {error}"))?;
@@ -400,16 +614,18 @@ impl SocialService {
             let mut request = client
                 .request(method.clone(), format!("{base}{path}"))
                 .bearer_auth(&token.access_token)
-                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::ACCEPT, if matches!(body, Some(Body::Protobuf(_))) { PROTOBUF } else { "application/json" })
+                .header(reqwest::header::ACCEPT_LANGUAGE, home_feed::locale())
                 .timeout(TIMEOUT);
             if let Ok(client_token) = session.spclient().client_token().await {
                 request = request.header("client-token", client_token);
             }
-            if let Some(body) = body {
-                request = request.json(&body);
-            } else if method == Method::POST {
-                request = request.header(reqwest::header::CONTENT_LENGTH, "0");
-            }
+            request = match body {
+                Some(Body::Json(body)) => request.json(&body),
+                Some(Body::Protobuf(body)) => request.header(reqwest::header::CONTENT_TYPE, PROTOBUF).body(body),
+                None if method == Method::POST => request.header(reqwest::header::CONTENT_LENGTH, "0"),
+                None => request,
+            };
             let response = request.send().await.map_err(|error| error.without_url().to_string())?;
             let status = response.status().as_u16();
             let body = response.bytes().await.map_err(|error| error.without_url().to_string())?.to_vec();
@@ -515,6 +731,13 @@ fn not_ready() -> String {
     mf_i18n::t("Friends and Jams need Spotify playback to be signed in on this computer")
 }
 
+const PROTOBUF: &str = "application/x-protobuf";
+
+enum Body {
+    Json(Value),
+    Protobuf(Vec<u8>),
+}
+
 struct Reply {
     status: u16,
     body: Vec<u8>,
@@ -565,6 +788,26 @@ fn number(value: &Value, key: &str) -> i64 {
         Some(Value::String(s)) => s.parse().unwrap_or_default(),
         _ => 0,
     }
+}
+
+/// listening-activity GetFeedResponse: who, what, from where and when. Names come later.
+fn parse_feed(body: &[u8]) -> Vec<FriendActivity> {
+    // 1 — a person, 2 — someone the account follows; 3 is a group, which doesn't say who listened
+    let people = wire::all(body, 1).into_iter().filter_map(|entry| wire::first(&entry, 1).or_else(|| wire::first(&entry, 2)));
+    people
+        .map(|person| {
+            let track_uri = wire::text(&person, &[2, 1]);
+            FriendActivity {
+                user_uri: wire::text(&person, &[1]),
+                is_episode: track_uri.starts_with("spotify:episode:"),
+                track_uri,
+                context_uri: wire::text(&person, &[2, 2]),
+                timestamp: wire::timestamp(&wire::at(&person, &[2, 4])),
+                ..Default::default()
+            }
+        })
+        .filter(|play| !play.user_uri.is_empty() && !play.track_uri.is_empty())
+        .collect()
 }
 
 /// `{"friends":[{timestamp, user{uri,name,imageUrl}, track{uri,name,imageUrl,album,artist,context}}]}`, newest
@@ -743,6 +986,26 @@ mod tests {
         "join_session_uri":"spotify:socialsession:7uVvNohpFt5ZsOdgfYewlh","is_session_owner":true,"is_listening":true,
         "is_controlling":true,"initialSessionType":"REMOTE","hostActiveDeviceId":"","maxMemberCount":32,"active":true,
         "queue_only_mode":false,"wifi_broadcast":false,"is_paused":false}"#;
+
+    #[test]
+    fn the_activity_feed_says_who_played_what_and_skips_groups() {
+        let time = wire::encode(|out| out.write_int64(1, 1_798_483_900));
+        let play = wire::encode(|out| {
+            out.write_string(1, "spotify:track:t")?;
+            out.write_string(2, "spotify:playlist:p")?;
+            out.write_bytes(4, &time)
+        });
+        let person = wire::encode(|out| {
+            out.write_string(1, "spotify:user:ana")?;
+            out.write_bytes(2, &play)
+        });
+        let mut body = wire::wrap(&[1, 3], person.clone());
+        body.extend(wire::wrap(&[1, 1], person));
+        let plays = parse_feed(&body);
+        assert_eq!(plays.len(), 1);
+        assert_eq!((plays[0].user_uri.as_str(), plays[0].track_uri.as_str(), plays[0].timestamp), ("spotify:user:ana", "spotify:track:t", 1_798_483_900_000));
+        assert!(parse_feed(&[0xff, 0xff]).is_empty());
+    }
 
     #[test]
     fn friend_activity_reads_newest_first() {

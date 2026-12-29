@@ -29,5 +29,18 @@
   "Couldn't check for a Jam": "Não foi possível verificar se há um Jam",
   "Couldn't load friend activity": "Não foi possível carregar a atividade dos amigos",
   "Couldn't reach Spotify": "Não foi possível conectar ao Spotify",
-  "Friends and Jams need Spotify playback to be signed in on this computer": "Amigos e Jams exigem uma conta conectada na reprodução do Spotify neste computador"
+  "Friends and Jams need Spotify playback to be signed in on this computer": "Amigos e Jams exigem uma conta conectada na reprodução do Spotify neste computador",
+  "Messages": "Mensagens",
+  "Message": "Mensagem",
+  "Shared from Spotify": "Compartilhado do Spotify",
+  "Invited to a Jam": "Convite para um Jam",
+  "Sticker": "Figurinha",
+  "Taste match": "Combinação de gostos",
+  "You: {0}": "Você: {0}",
+  "No messages yet. Start a chat in the Spotify app on your phone": "Nenhuma mensagem ainda. Comece uma conversa no app do Spotify no celular",
+  "Send the song that is playing": "Mandar a música que está tocando",
+  "Send": "Enviar",
+  "Couldn't send the message": "Não foi possível enviar a mensagem",
+  "Couldn't load the messages": "Não foi possível carregar as mensagens",
+  "Back": "Voltar"
 }
