@@ -477,7 +477,7 @@ Item {
             spacing: 12
             IconButton { icon: "keyboard_arrow_down"; Accessible.name: I18n.t("Minimize"); style: "tonal"; onClicked: root.hide() }
             Item { Layout.fillWidth: true }
-            VideoButton { iconOnly: root.layoutCompact; live: root.open; menu: videoMenu; clip: clipView }
+            VideoButton { iconOnly: root.layoutCompact; live: root.open; menu: videoMenu }
             DeviceButton { iconOnly: root.layoutCompact; usePanel: false }   // правая панель — под этим экраном
             ButtonGroup {
                 model: [{ icon: "title", accessibleName: I18n.t("Lyrics") }, { icon: "queue_music", accessibleName: I18n.t("Open queue") }]
@@ -1017,6 +1017,4 @@ Item {
     }
 
     Menu { id: videoMenu; anchors.fill: parent; z: 50 }
-    ClipView { id: clipView; anchors.fill: parent; z: 60; onFailed: text => clipNotice.show(text) }
-    Snackbar { id: clipNotice; anchors.fill: parent; z: 61 }
 }

@@ -48,18 +48,6 @@ public final class MobileBridge
         }
     }
 
-    // Клип на своём экране; resume — после него песня играет дальше
-    public static void openClip(Context context, String page, boolean resume)
-    {
-        Activity current = activity.get();
-        Intent intent = new Intent(current != null ? current : context, ClipActivity.class)
-                            .putExtra(ClipActivity.PAGE, page)
-                            .putExtra(ClipActivity.RESUME, resume);
-        if (current == null)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        (current != null ? current : context).startActivity(intent);
-    }
-
     static void attach(Activity a)
     {
         activity = new WeakReference<>(a);

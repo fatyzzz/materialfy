@@ -49,13 +49,6 @@ fn env_set(name: &str) -> bool {
 fn setup_env(cli: &Cli) {
     // SAFETY: вызывается в самом начале main, других потоков ещё нет
     unsafe {
-        #[cfg(target_os = "linux")]
-        if let Some(widevine) = find_widevine() {
-            let flags = std::env::var("QTWEBENGINE_CHROMIUM_FLAGS").unwrap_or_default();
-            if !flags.contains("--widevine-path") {
-                std::env::set_var("QTWEBENGINE_CHROMIUM_FLAGS", format!("{flags} --widevine-path={}", widevine.display()));
-            }
-        }
         // Простой драйвер анимаций тикает таймером ~60 Гц вместо vsync: на 144 Гц всё дёргается
         std::env::remove_var("QSG_USE_SIMPLE_ANIMATION_DRIVER");
         if cli.debug_wheel {
@@ -77,24 +70,6 @@ fn setup_env(cli: &Cli) {
             }
         }
     }
-}
-
-/// QtWebEngine играет клипы Spotify только с Widevine, а свой не везёт: берём тот, что уже стоит с браузером
-/// (каталоги Chrome, Brave и других — WidevineCdm/<версия>), новейший. Нет его — клип откроется в браузере.
-#[cfg(target_os = "linux")]
-fn find_widevine() -> Option<PathBuf> {
-    const FILE: &str = "_platform_specific/linux_x64/libwidevinecdm.so";
-    let config = PathBuf::from(std::env::var_os("HOME")?).join(".config");
-    let inside = |dir: &std::path::Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-    let mut roots: Vec<PathBuf> = inside(&config);
-    roots.extend(roots.clone().iter().flat_map(|dir| inside(dir)));
-    let updated = roots.iter().flat_map(|dir| inside(&dir.join("WidevineCdm"))).map(|version| version.join(FILE));
-    let installed = ["/opt/google/chrome", "/opt/brave.com/brave", "/usr/lib/chromium"].map(|dir| PathBuf::from(dir).join("WidevineCdm").join(FILE));
-    let version = |path: &PathBuf| -> Vec<u32> {
-        let name = path.ancestors().nth(3).and_then(|dir| dir.file_name()).and_then(|name| name.to_str()).unwrap_or_default();
-        name.split('.').filter_map(|part| part.parse().ok()).collect()
-    };
-    updated.chain(installed).filter(|path| path.is_file()).max_by_key(version)
 }
 
 /// Производитель дискретной видеокарты для настройки PRIME offload (только Linux).

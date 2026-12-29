@@ -1,9 +1,7 @@
 {
-  "Couldn't play the video": "Не удалось показать клип",
   "Couldn't switch between video and audio": "Не удалось переключить видео и аудио",
   "This device didn't offer the video, so the song keeps playing": "Устройство не предложило клип, песня играет дальше",
   "Video": "Видео",
-  "Watch here": "Смотреть здесь",
   "Watch in the browser": "Смотреть в браузере",
   "Watch on {0}": "Смотреть на {0}"
 }

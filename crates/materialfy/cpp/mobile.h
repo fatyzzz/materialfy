@@ -77,8 +77,6 @@ public:
   Q_INVOKABLE void openBackgroundSetting(const QString& what);
   // Короткий тактильный отклик (долгое нажатие, переключатели)
   Q_INVOKABLE void haptic();
-  /// Клип Spotify на своём экране (ClipActivity); resume — потом играть песню дальше
-  Q_INVOKABLE void openClip(const QString& page, bool resume);
   // Конец журнала приложения (MATERIALFY_LOG_FILE) — в системное окно «Поделиться» (Telegram, почта, буфер)
   Q_INVOKABLE void shareLog();
 

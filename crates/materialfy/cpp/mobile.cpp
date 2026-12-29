@@ -451,26 +451,6 @@ MobileShell::haptic()
 }
 
 void
-MobileShell::openClip(const QString& page, bool resume)
-{
-#if defined(Q_OS_ANDROID)
-  QNativeInterface::QAndroidApplication::runOnAndroidMainThread([page, resume] {
-    QJniObject::callStaticMethod<void>(BRIDGE,
-                                       "openClip",
-                                       "(Landroid/content/Context;Ljava/lang/String;Z)V",
-                                       context_object().object(),
-                                       jstr(page).object(),
-                                       static_cast<jboolean>(resume));
-    QJniEnvironment env;
-    env.checkAndClearExceptions();
-  });
-#else
-  Q_UNUSED(page)
-  Q_UNUSED(resume)
-#endif
-}
-
-void
 MobileShell::shareLog()
 {
 #if defined(Q_OS_ANDROID)

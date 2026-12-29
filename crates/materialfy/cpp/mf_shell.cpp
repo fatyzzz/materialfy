@@ -250,8 +250,6 @@ app_create(rust::Slice<const rust::String> args)
     argv.push_back(s.data());
   argv.push_back(nullptr);
   argc_storage = static_cast<int>(storage.size());
-  // клип (QtWebEngine) делит контекст с окном, и сказать об этом можно только до создания приложения
-  QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
   app = new QApplication(argc_storage, argv.data());
 }
 

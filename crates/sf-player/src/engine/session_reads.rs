@@ -31,22 +31,8 @@ use sf_api::models::{
 /// The music video of a song: Spotify keeps it as a track of its own.
 pub async fn video_track(session: &Session, track_uri: &str) -> Option<String> {
     let uri = SpotifyUri::from_uri(track_uri).ok()?;
-    let data = session.spclient().get_metadata(ExtensionKind::VIDEO_ASSOCIATIONS, &uri).await.unwrap_or_default();
-    if let Some(video) = associated_track(&data) {
-        return Some(video);
-    }
-    // the song playing may be the video's own track already (the official app leaves it so): that one names its song
-    let data = session.spclient().get_metadata(ExtensionKind::AUDIO_ASSOCIATIONS, &uri).await.ok()?;
-    associated_track(&data).map(|_| track_uri.to_owned())
-}
-
-/// Id of a video's manifest (extended metadata ORIGINAL_VIDEO, field 1: 16 bytes).
-pub async fn video_manifest(session: &Session, video_uri: &str) -> Option<String> {
-    let uri = SpotifyUri::from_uri(video_uri).ok()?;
-    let data = session.spclient().get_metadata(ExtensionKind::ORIGINAL_VIDEO, &uri).await.ok()?;
-    let mut input = protobuf::CodedInputStream::from_bytes(&data);
-    let id = (input.read_raw_tag_or_eof().ok()?? == (1 << 3 | 2)).then(|| input.read_bytes().ok())??;
-    (id.len() == 16).then(|| hex::encode(id))
+    let data = session.spclient().get_metadata(ExtensionKind::VIDEO_ASSOCIATIONS, &uri).await.ok()?;
+    associated_track(&data)
 }
 
 /// Field 1 of the first association (itself field 1) is the video's URI.
