@@ -1,4 +1,4 @@
 {
   "Report plays to Spotify": "Сообщать Spotify о прослушиваниях",
-  "Songs played on this computer count in Recently played, your stats and Wrapped, like in the official app. Sends Spotify one event per song. Unofficial: Spotify may ignore it": "Треки, сыгранные на этом компьютере, попадают в «Недавно прослушанное», статистику и Wrapped, как в официальном приложении. Spotify получает одно событие на трек. Неофициально: Spotify может это не учесть"
+  "Sends Spotify one event per song played on this computer. Unofficial: in our tests these songs didn't add to the weekly minutes or top songs": "Отправляет Spotify одно событие на каждый трек, сыгранный на этом компьютере. Неофициально: в наших проверках они не добавились к минутам недели и топу песен"
 }
