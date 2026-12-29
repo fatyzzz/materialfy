@@ -63,6 +63,8 @@ pub struct LyricsSnapshot {
     /// "word" | "line"
     pub kind: String,
     pub lines: Arc<Vec<mf_lyrics::Line>>,
+    /// Латиница по индексам lines; пусто — тексту она не нужна
+    pub romanized: Arc<Vec<String>>,
 }
 
 pub struct LyricsService {
@@ -188,12 +190,15 @@ impl LyricsService {
 
     fn set(&self, track_id: String, status: LyricsStatus, result: Option<LyricsResult>) {
         let result = result.unwrap_or_default();
+        let cyrillic = mf_i18n::lang() != mf_i18n::Lang::Ru;
+        let romanized = mf_lyrics::romanize::romanize(&result.lines, cyrillic);
         self.snapshot.send_replace(LyricsSnapshot {
             track_id,
             status,
             source: result.source,
             kind: result.kind,
             lines: Arc::new(result.lines),
+            romanized: Arc::new(romanized),
         });
     }
 }

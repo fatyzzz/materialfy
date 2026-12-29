@@ -337,6 +337,8 @@
   "Line spacing": "Межстрочный интервал",
   "{0}% of the style spacing": "{0}% от интервала стиля",
   "Smooth scrolling, cascade transitions and line shifts. Turn off for instant updates": "Плавная прокрутка, каскадные переходы и сдвиг строк. Отключите для мгновенных переходов",
+  "Romanized lyrics": "Текст латиницей",
+  "Shows how Japanese, Korean, Chinese and other scripts read in Latin letters, under each line": "Показывает под каждой строкой, как читаются латиницей японский, корейский, китайский и другие письменности",
   "Lyrics source label": "Источник текста",
   "Shows the source badge (e.g. “Spotify · line by line”)": "Показывает источник текста в углу (напр. «Spotify · построчно»)",
   "Sync adjustment": "Синхронизация",

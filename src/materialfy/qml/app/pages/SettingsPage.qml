@@ -1501,6 +1501,12 @@ Page {
         }
 
         SettingRow {
+            title: I18n.t("Romanized lyrics")
+            description: I18n.t("Shows how Japanese, Korean, Chinese and other scripts read in Latin letters, under each line")
+            Switch { checked: Settings.lyricsRomanized; onToggled: c => Settings.lyricsRomanized = c }
+        }
+
+        SettingRow {
             title: I18n.t("Lyrics source label")
             description: I18n.t("Shows the source badge (e.g. “Spotify · line by line”)")
             Switch { checked: Settings.lyricsShowSource; onToggled: c => Settings.lyricsShowSource = c }

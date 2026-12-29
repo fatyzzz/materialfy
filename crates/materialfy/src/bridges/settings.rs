@@ -66,6 +66,7 @@ pub mod qobject {
         #[qproperty(f64, lyrics_line_spacing, cxx_name = "lyricsLineSpacing", READ, WRITE = set_lyrics_line_spacing, NOTIFY = lyrics_line_spacing_changed)]
         #[qproperty(bool, lyrics_animate, cxx_name = "lyricsAnimate", READ, WRITE = set_lyrics_animate, NOTIFY = lyrics_animate_changed)]
         #[qproperty(bool, lyrics_show_source, cxx_name = "lyricsShowSource", READ, WRITE = set_lyrics_show_source, NOTIFY = lyrics_show_source_changed)]
+        #[qproperty(bool, lyrics_romanized, cxx_name = "lyricsRomanized", READ, WRITE = set_lyrics_romanized, NOTIFY = lyrics_romanized_changed)]
         #[qproperty(i32, lyrics_sync_ms, cxx_name = "lyricsSyncMs", READ, WRITE = set_lyrics_sync_ms, NOTIFY = lyrics_sync_ms_changed)]
         #[qproperty(QString, animations, READ, WRITE = set_animations, NOTIFY = animations_changed)]
         /// "auto" | "on" | "off" — режим для слабых ПК (Theme.lowPower)
@@ -185,6 +186,7 @@ pub mod qobject {
         fn set_lyrics_line_spacing(self: Pin<&mut Settings>, value: f64);
         fn set_lyrics_animate(self: Pin<&mut Settings>, value: bool);
         fn set_lyrics_show_source(self: Pin<&mut Settings>, value: bool);
+        fn set_lyrics_romanized(self: Pin<&mut Settings>, value: bool);
         fn set_lyrics_sync_ms(self: Pin<&mut Settings>, value: i32);
         fn set_animations(self: Pin<&mut Settings>, value: QString);
         fn set_low_power_mode(self: Pin<&mut Settings>, value: QString);
@@ -337,6 +339,10 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "lyricsShowSourceChanged"]
         fn lyrics_show_source_changed(self: Pin<&mut Settings>);
+
+        #[qsignal]
+        #[cxx_name = "lyricsRomanizedChanged"]
+        fn lyrics_romanized_changed(self: Pin<&mut Settings>);
         #[qsignal]
         #[cxx_name = "lyricsSyncMsChanged"]
         fn lyrics_sync_ms_changed(self: Pin<&mut Settings>);
@@ -731,6 +737,7 @@ settings! {
     lyrics_line_spacing: f64 = LyricsLineSpacing, set_lyrics_line_spacing, lyrics_line_spacing_changed;
     lyrics_animate: bool = LyricsAnimate, set_lyrics_animate, lyrics_animate_changed;
     lyrics_show_source: bool = LyricsShowSource, set_lyrics_show_source, lyrics_show_source_changed;
+    lyrics_romanized: bool = LyricsRomanized, set_lyrics_romanized, lyrics_romanized_changed;
     lyrics_sync_ms: i32 = LyricsSyncMs, set_lyrics_sync_ms, lyrics_sync_ms_changed;
     animations: QString = Animations, set_animations, animations_changed;
     low_power_mode: QString = LowPowerMode, set_low_power_mode, low_power_mode_changed;

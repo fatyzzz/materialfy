@@ -35,6 +35,8 @@ Third-party components
 - cxx-qt (https://github.com/KDAB/cxx-qt) - MIT or Apache-2.0.
 - Qt 6 (https://www.qt.io) - LGPL-3.0; the Qt libraries are linked dynamically and shipped
   unmodified; their sources are available at https://download.qt.io.
+- Sonora (https://github.com/sonorahq/sonora-core) - GPL-3.0-or-later,
+  Copyright (C) 2026 Sonora Contributors. Romanized lyrics (crates/mf-lyrics/src/romanize).
 - Google Sans - SIL Open Font License 1.1 (src/materialfy/assets/fonts/LICENSE-GoogleSans.txt).
 - Material Symbols Rounded - Apache License 2.0 (src/materialfy/assets/fonts/LICENSE-MaterialSymbols.txt).
 - Other Rust dependencies - under the licenses stated in their packages (cargo metadata / Cargo.lock).

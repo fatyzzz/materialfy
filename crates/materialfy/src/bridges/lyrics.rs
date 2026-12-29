@@ -22,6 +22,8 @@ pub mod qobject {
     unsafe extern "RustQt" {
         #[qobject]
         #[qproperty(QList_QVariant, lines, READ, NOTIFY = changed)]
+        /// Латиница по индексам lines; [] — тексту она не нужна
+        #[qproperty(QList_QVariant, romanized, READ, NOTIFY = changed)]
         #[qproperty(QString, track_id, cxx_name = "trackId", READ, NOTIFY = changed)]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, source, READ, NOTIFY = changed)]
@@ -39,6 +41,7 @@ pub mod qobject {
 pub struct LyricsRust {
     snapshot: LyricsSnapshot,
     lines: QVariantList,
+    romanized: QVariantList,
     track_id: QString,
     status: QString,
     source: QString,
@@ -52,6 +55,7 @@ impl Default for LyricsRust {
             status: QString::from(snapshot.status.as_str()),
             snapshot,
             lines: QVariantList::default(),
+            romanized: QVariantList::default(),
             track_id: QString::default(),
             source: QString::default(),
             kind: QString::default(),
@@ -70,6 +74,10 @@ impl qobject::Lyrics {
                 Ok(serde_json::Value::Array(items)) => json_to_qvariantlist(&items),
                 _ => QVariantList::default(),
             };
+        }
+        if !Arc::ptr_eq(&this.snapshot.romanized, &next.romanized) {
+            let lines: Vec<_> = next.romanized.iter().map(|line| line.as_str().into()).collect();
+            this.romanized = json_to_qvariantlist(&lines);
         }
         this.track_id = QString::from(next.track_id.as_str());
         this.status = QString::from(next.status.as_str());
