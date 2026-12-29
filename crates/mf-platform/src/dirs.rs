@@ -68,6 +68,11 @@ pub fn history_file() -> PathBuf {
     app_data_dir().join("history.json")
 }
 
+/// Правила умных плейлистов (sf-services smart): app_data_dir()/smart_playlists.json.
+pub fn smart_playlists_file() -> PathBuf {
+    app_data_dir().join("smart_playlists.json")
+}
+
 /// Файл громкости librespot (Cache volume): app_data_dir()/volume.
 pub fn volume_dir() -> PathBuf {
     app_data_dir().join("volume")

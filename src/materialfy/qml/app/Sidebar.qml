@@ -98,6 +98,7 @@ Item {
         { name: "recents", icon: "history", text: I18n.t("Recents") },
         { name: "library", icon: "library_music", text: I18n.t("Library") },
         { name: "liked", icon: "favorite", text: I18n.t("Liked Songs") },
+        { name: "smart", icon: "auto_awesome", text: I18n.t("Smart playlists") },
         { name: "local", icon: "folder_open", text: I18n.t("Local files") }
     ]
 

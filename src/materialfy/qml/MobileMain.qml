@@ -286,6 +286,7 @@ Window {
                         episode: Qt.resolvedUrl("app/pages/EpisodePage.qml"),
                         radio: Qt.resolvedUrl("app/pages/RadioPage.qml"),
                         releases: Qt.resolvedUrl("app/pages/ReleasesPage.qml"),
+                        smart: Qt.resolvedUrl("app/pages/SmartPage.qml"),
                         recents: Qt.resolvedUrl("app/pages/RecentsPage.qml"),
                         settings: Qt.resolvedUrl("app/pages/SettingsPage.qml"),
                         account: Qt.resolvedUrl("app/pages/AccountPage.qml"),
@@ -295,7 +296,7 @@ Window {
                     // на каждый тап, на телефоне это заметная пауза
                     // «Любимые» — тоже: сборка ~150 строк занимала до 0,75 с между тапом и переходом
                     keepAlive: ["home", "search", "library", "settings", "liked"]
-                    pushOnReset: ["account", "playback", "liked", "releases", "recents", "radio", "folder"]
+                    pushOnReset: ["account", "playback", "liked", "releases", "recents", "radio", "folder", "smart"]
                     Component.onCompleted: {
                         Qt.callLater(router._prewarm)
                         const [name, id] = win.startPage.split(":")

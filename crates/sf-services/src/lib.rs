@@ -22,6 +22,8 @@ pub mod library;
 pub mod lyrics;
 /// «Новинки»: «Радар новинок» и свежие релизы исполнителей
 pub mod releases;
+/// Умные плейлисты: правила поверх «Любимых» и истории
+pub mod smart;
 /// Friends (friend activity) and Jam through the session
 pub mod social;
 /// auto-update from GitHub Releases
