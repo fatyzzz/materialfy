@@ -152,6 +152,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "uriUrl"]
         fn uri_url(self: &Catalog, uri: &QString) -> QString;
+        /// Страница, где песню или альбом открывают в любом сервисе; "" — для остального
+        #[qinvokable]
+        #[cxx_name = "universalUrl"]
+        fn universal_url(self: &Catalog, uri: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "requestTrackMenu"]
         fn request_track_menu(self: Pin<&mut Catalog>, track: &QMap_QString_QVariant, x: f64, y: f64);
@@ -745,6 +749,10 @@ impl qobject::Catalog {
 
     fn uri_url(&self, uri: &QString) -> QString {
         QString::from(sf_api::util::open_spotify_url(&uri.to_string()).unwrap_or_default().as_str())
+    }
+
+    fn universal_url(&self, uri: &QString) -> QString {
+        QString::from(sf_api::util::universal_url(&uri.to_string()).unwrap_or_default().as_str())
     }
 
     fn request_track_details(self: Pin<&mut Self>, track: &QVariantMap) {

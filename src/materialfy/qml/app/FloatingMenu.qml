@@ -31,6 +31,8 @@ Item {
     function _shareItems(track) {
         const refs = (track.artistRefs ?? []).filter(r => r && r.id)
         const out = [{ id: "share:track", text: track.isEpisode === true ? I18n.t("Copy episode link") : I18n.t("Copy track link"), icon: "content_copy" }]
+        if (Catalog.universalUrl(track.uri ?? "") !== "")
+            out.push({ id: "share:universal", text: I18n.t("Copy link for any service"), icon: "link" })
         if (refs.length === 1)
             out.push({ id: "share:artist:" + refs[0].id, text: I18n.t("Copy artist link"), icon: "person" })
         else

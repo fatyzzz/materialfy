@@ -134,6 +134,8 @@ Page {
             const pinned = Library.pinsRevision >= 0 && Library.isPinned(e.uri)
             items.push({ separator: true }, { id: "pin", text: pinned ? I18n.t("Unpin") : I18n.t("Pin in library"), icon: "push_pin", hint: I18n.t("local") },
                        { id: "link", text: I18n.t("Copy link"), icon: "content_copy" })
+            if (Catalog.universalUrl(e.uri) !== "")
+                items.push({ id: "universal", text: I18n.t("Copy link for any service"), icon: "link" })
         }
         tileMenu.open(items, tileMenu.mapFromItem(null, point.x, point.y))
     }
@@ -154,6 +156,9 @@ Page {
             notify(was ? I18n.t("Unpinned") : I18n.t("Pinned — in this app only"))
         } else if (id === "link") {
             Catalog.copyLink(Catalog.uriUrl(e.uri))
+            notify(I18n.t("Link copied"))
+        } else if (id === "universal") {
+            Catalog.copyLink(Catalog.universalUrl(e.uri))
             notify(I18n.t("Link copied"))
         }
     }
