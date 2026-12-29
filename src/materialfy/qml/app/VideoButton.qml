@@ -2,8 +2,8 @@ import QtQuick
 import Md3
 import Materialfy.Core
 
-// «Видео / Аудио» у песни с клипом. Клипы Spotify под DRM, здесь их не показать: клип идёт в официальном
-// приложении на устройстве Connect (очередь и место те же) или в браузере, «Аудио» возвращает песню.
+// «Видео / Аудио» у песни с клипом. Клип идёт здесь (ClipView), в официальном приложении на устройстве Connect
+// (очередь и место те же) или в браузере, «Аудио» возвращает песню.
 Item {
     id: root
 
@@ -12,6 +12,7 @@ Item {
     property string videoUrl: ""           // клип текущей песни в Spotify, "" — нет
     // меню во всё окно: его кладёт экран, на котором стоит кнопка
     required property var menu
+    required property var clip             // ClipView того же экрана
 
     readonly property bool watching: Player.videoMode === "video"
     readonly property bool remote: Player.remote === true
@@ -38,7 +39,7 @@ Item {
     }
 
     function _items() {
-        const list = []
+        const list = [{ id: "here", text: I18n.t("Watch here"), icon: "play_arrow" }]
         const m = Devices.devices
         for (let i = 0; m && i < m.count; ++i) {
             const d = m.get(i)
@@ -47,8 +48,7 @@ Item {
             if (!d.isThisComputer && !d.isRestricted && d.source === "api" && ["tv", "computer", "smartphone", "tablet", "gameconsole"].includes(kind))
                 list.push({ id: "device:" + d.id, text: I18n.t("Watch on {0}", d.name), icon: kind === "gameconsole" ? "sports_esports" : kind })
         }
-        if (list.length > 0)
-            list.push({ separator: true })
+        list.push({ separator: true })
         list.push({ id: "browser", text: I18n.t("Watch in the browser"), icon: "open_in_new" })
         return list
     }
@@ -66,6 +66,8 @@ Item {
         function onTriggered(id, item) {
             if (id.startsWith("device:")) {
                 Player.playVideoOn(id.slice(7))
+            } else if (id === "here" && root.videoUrl !== "") {
+                root.clip.watch(root.videoUrl, Player.title)
             } else if (id === "browser" && root.videoUrl !== "") {
                 if (Player.playing)
                     Player.togglePlay()

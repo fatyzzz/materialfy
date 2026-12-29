@@ -921,6 +921,17 @@ impl CatalogService {
         tokio::time::timeout(DETAILS_DEADLINE, sf_player::engine::session_reads::video_track(&session, &uri)).await.ok().flatten()
     }
 
+    /// Адрес страницы, которая сыграет клип прямо здесь (clip.rs).
+    pub async fn open_clip(&self, video_uri: &str, title: &str) -> Result<String, String> {
+        let failed = || mf_i18n::t("Couldn't play the video");
+        let session = route::account_session(&self.auth.api(), &self.player).ok_or_else(failed)?;
+        let http = self.auth.api().http().client()?;
+        crate::clip::serve(session, http, video_uri, title).await.map_err(|error| {
+            tracing::warn!("clip: {error:#}");
+            failed()
+        })
+    }
+
     /// Плеер, с которым создан каталог.
     pub fn player(&self) -> &PlayerHandle {
         &self.player

@@ -171,6 +171,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestCanvas"]
         fn request_canvas(self: Pin<&mut Catalog>, track_id: &QString);
+        /// ответ на openClip: адрес страницы клипа на 127.0.0.1 или текст ошибки
+        #[qsignal]
+        #[cxx_name = "clipReady"]
+        fn clip_ready(self: Pin<&mut Catalog>, page: QString, error: QString);
+        /// Показать клип здесь → clipReady. url — из videoReady.
+        #[qinvokable]
+        #[cxx_name = "openClip"]
+        fn open_clip(self: Pin<&mut Catalog>, url: &QString, title: &QString);
         /// Есть ли у песни клип → videoReady.
         #[qinvokable]
         #[cxx_name = "requestVideo"]
@@ -793,6 +801,20 @@ impl qobject::Catalog {
         ctx().rt.spawn(async move {
             let url = catalog.canvas(&track_id).await.unwrap_or_default();
             let _ = thread.queue(move |catalog| catalog.canvas_ready(QString::from(track_id.as_str()), QString::from(url.as_str())));
+        });
+    }
+
+    fn open_clip(self: Pin<&mut Self>, url: &QString, title: &QString) {
+        let (url, title) = (url.to_string(), title.to_string());
+        let thread = self.qt_thread();
+        let catalog = ctx().services.catalog.clone();
+        ctx().rt.spawn(async move {
+            let uri = format!("spotify:track:{}", url.rsplit('/').next().unwrap_or_default());
+            let (page, error) = match catalog.open_clip(&uri, &title).await {
+                Ok(page) => (page, String::new()),
+                Err(error) => (String::new(), error),
+            };
+            let _ = thread.queue(move |catalog| catalog.clip_ready(QString::from(page.as_str()), QString::from(error.as_str())));
         });
     }
 

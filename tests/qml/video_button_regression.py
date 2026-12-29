@@ -22,7 +22,7 @@ SINGLETONS = {
     """,
     "Player": """
         property bool playing: true; property bool remote: false; property bool hasTrack: true
-        property bool isEpisode: false; property string trackId: "song"; property string videoMode: ""
+        property bool isEpisode: false; property string trackId: "song"; property string videoMode: ""; property string title: "Song"
         property var calls: []
         signal trackChanged()
         function setVideo(on) { calls = calls.concat(["video " + on]) }
@@ -69,13 +69,15 @@ class VideoButtonTests(shared.SharedQmlTests):
                 function remote(mode) { Player.remote = true; Player.videoMode = mode }
                 function pick(id) { menu.triggered(id, null) }
                 function press() { video.activate() }
+                readonly property var watched: clip.watched
                 QtObject {
                     id: menu
                     property var items: []
                     signal triggered(string id, var item)
                     function open(list, point, size) { items = list }
                 }
-                App.VideoButton { id: video; menu: menu }
+                QtObject { id: clip; property var watched: []; function watch(url, title) { watched = watched.concat([url]) } }
+                App.VideoButton { id: video; menu: menu; clip: clip }
             }
         """)
         call = lambda name, *args: QMetaObject.invokeMethod(window, name, *(Q_ARG("QVariant", arg) for arg in args))
@@ -89,7 +91,9 @@ class VideoButtonTests(shared.SharedQmlTests):
         self.assertTrue(window.property("shown"))
         call("press")
         # a receiver found on the network cannot show the video
-        self.assertEqual(window.property("offered"), "device:phone,-,browser")
+        self.assertEqual(window.property("offered"), "here,device:phone,-,browser")
+        call("pick", "here")
+        self.assertEqual(window.property("watched").toVariant(), ["https://open.spotify.com/track/x"])
         call("pick", "device:phone")
         call("remote", "")
         self.assertFalse(window.property("shown"))
