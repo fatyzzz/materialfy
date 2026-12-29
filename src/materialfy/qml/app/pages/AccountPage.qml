@@ -404,8 +404,9 @@ Page {
                 readonly property bool narrow: width < 720
                 readonly property string country: {
                     const code = page.account.country ?? ""
-                    const name = code !== "" ? Qt.locale("en_" + code).nativeTerritoryName : ""
-                    return name !== "" ? name : code
+                    // незнакомую пару язык+страна Qt молча заменяет на en_US
+                    const known = Qt.locale("en_" + code)
+                    return code !== "" && known.name.endsWith("_" + code) ? known.nativeTerritoryName : code
                 }
 
                 GridLayout {
