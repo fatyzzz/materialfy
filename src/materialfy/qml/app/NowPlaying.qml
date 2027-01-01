@@ -33,6 +33,8 @@ Item {
     // Раскладка (одна колонка / две) меняется не мгновенно, а «сквозным затуханием» MD3:
     // старая гаснет, раскладка переключается, новая проявляется с лёгким увеличением
     property bool layoutCompact: false
+    // телефон боком: на обложку над кнопками высоты нет — она слева, подписи и кнопки справа
+    readonly property bool sideways: Theme.mobile && layoutCompact && width > height && height < 600
     Component.onCompleted: layoutCompact = compact
     onCompactChanged: {
         if (open && visible) {
@@ -429,6 +431,8 @@ Item {
         // видит нажатие первым и держит его пассивно: тапы и горизонтальные ползунки работают как раньше.
         Item {
             anchors.fill: parent
+            // две колонки (планшет): справа текст и очередь листаются сами — жест только над плеером
+            anchors.rightMargin: root.layoutCompact ? 0 : body.width - playerColumn.x - playerColumn.width
             z: 100
             DragHandler {
                 id: swipeDown
@@ -473,7 +477,9 @@ Item {
             anchors.top: parent.top
             anchors.margins: 16
             // телефон: под статус-баром
-            anchors.topMargin: 16 + Theme.safeTop
+            anchors.topMargin: (root.sideways ? 8 : 16) + Theme.safeTop
+            anchors.leftMargin: 16 + Theme.safeLeft
+            anchors.rightMargin: 16 + Theme.safeRight
             spacing: 12
             IconButton { icon: "keyboard_arrow_down"; Accessible.name: I18n.t("Minimize"); style: "tonal"; onClicked: root.hide() }
             Item { Layout.fillWidth: true }
@@ -530,15 +536,28 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.margins: root.layoutCompact ? 16 : 32
-            anchors.topMargin: 8
+            // боком без текста и очереди: верхняя панель стоит только по краям, плеер занимает и её полосу
+            anchors.topMargin: root.sideways && !root.sheetOpen ? -topRow.height : 8
             // телефон: над полосой навигации системы
-            anchors.bottomMargin: (root.layoutCompact ? 16 : 32) + Theme.safeBottom
+            anchors.bottomMargin: (root.sideways ? 8 : root.layoutCompact ? 16 : 32) + Theme.safeBottom
+            anchors.leftMargin: (root.layoutCompact ? 16 : 32) + Theme.safeLeft
+            anchors.rightMargin: (root.layoutCompact ? 16 : 32) + Theme.safeRight
+
+            // место обложки, когда телефон боком: между кнопкой «свернуть» и колонкой управления
+            Item {
+                id: sideCover
+                visible: root.sideways && !root.sheetOpen
+                x: 48
+                width: Math.min(body.width * 0.4, body.height)
+                height: parent.height
+            }
 
             // ---- Колонка плеера (слева, с отступом от края): обложка и управление ----
             ColumnLayout {
                 id: playerColumn
                 visible: !root.layoutCompact || !root.sheetOpen
                 anchors.top: parent.top
+                anchors.topMargin: root.sideways ? topRow.height : 0
                 anchors.bottom: parent.bottom
                 // x/width интерполируются blend'ом (0 — обычный, 1 — центр): ресайз окна мгновенен,
                 // переход — плавный. Правая панель занимает остаток и тает по мере вытеснения.
@@ -548,9 +567,9 @@ Item {
                 readonly property real _normalX: Math.max(16, root.width * 0.06)
                 readonly property real _coverW: Math.min(640, root.width * 0.55)
                 readonly property real _coverX: (body.width - _coverW) / 2
-                x: root.layoutCompact ? 0 : _normalX + (_coverX - _normalX) * _blend
-                width: root.layoutCompact ? body.width : _normalW + (_coverW - _normalW) * _blend
-                spacing: 12
+                x: root.sideways ? sideCover.x + sideCover.width + 32 : root.layoutCompact ? 0 : _normalX + (_coverX - _normalX) * _blend
+                width: root.sideways ? body.width - x : root.layoutCompact ? body.width : _normalW + (_coverW - _normalW) * _blend
+                spacing: root.sideways ? 6 : 12
                 // ширина колонки из размеров окна, а не из уже разложенной колонки: иначе обложка и подписи
                 // меняют ширину, от которой сами зависят (recursive rearrange)
                 readonly property real colWidth: playerColumn.width
@@ -565,7 +584,7 @@ Item {
                     for (let i = 0; i < items.length; i++) {
                         const item = items[i]
                         total += item.Layout.topMargin + item.Layout.bottomMargin
-                        if (item === bigCover)
+                        if (item === coverSlot)
                             continue
                         const preferred = item.Layout.preferredHeight
                         total += Math.max(item.Layout.minimumHeight, preferred >= 0 ? preferred : item.implicitHeight)
@@ -597,22 +616,31 @@ Item {
                     function onStateChanged() { if (!Player.playing) playerColumn.beat = 0 }
                 }
 
+                // место обложки в колонке; боком она стоит в sideCover
+                Item {
+                    id: coverSlot
+                    visible: !root.sideways
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: bigCover.s
+                    Layout.preferredHeight: bigCover.s
+                    Layout.bottomMargin: root.layoutCompact ? 12 : 20
+                }
                 NowPlayingCover {
                     id: bigCover
+                    parent: root.sideways ? sideCover : coverSlot
+                    anchors.centerIn: parent
+                    width: s
+                    height: s
                     // Центр-режим: панель справа убрана, колонка шире — обложке даём вырасти по ширине;
                     // вертикальный бюджет тот же (текст и управление остаются)
                     // Размер интерполируется blend'ом (0 — обычный, 1 — центр-режим): ресайз окна мгновенен
                     property real _max: root.coverOnly ? 520 : 440
                     Behavior on _max { NumberAnimation { duration: Theme.motion.spatialDefault; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.motion.emphasizedDecelerate } }
-                    readonly property real _sMobile: root.layoutCompact ? Math.max(0, Math.min(playerColumn.colWidth * (Theme.mobile ? 0.84 : 1), body.height - playerColumn.controlsHeight, 360))
+                    readonly property real _sMobile: root.sideways ? Math.min(sideCover.width, sideCover.height, 360) : root.layoutCompact ? Math.max(0, Math.min(playerColumn.colWidth * (Theme.mobile ? 0.84 : 1), body.height - playerColumn.controlsHeight, 360))
                                                            : Math.max(0, Math.min(playerColumn.colWidth, body.height - playerColumn.controlsHeight, _max))
                     readonly property real s: Theme.mobile ? _sMobile
                         : root.layoutCompact ? Math.max(96, Math.min(playerColumn.colWidth, body.height - 316 - npBanner.implicitHeight, 360))
                         : Math.max(160, Math.min(playerColumn.colWidth, body.height - 360 - npBanner.implicitHeight, _max))
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: s
-                    Layout.preferredHeight: s
-                    Layout.bottomMargin: root.layoutCompact ? 12 : 20
                     source: Player.coverLarge !== "" ? Player.coverLarge : Player.cover
                     // сворачивание: обложка заранее принимает форму обложки мини-плеера
                     restShape: Player.playing ? "cookie12" : root.collapse > 0.2 ? "softSquare" : "square"
@@ -716,7 +744,7 @@ Item {
                     weight: 700
                     // длинное название — в две строки, а не «по коридору красных фон…»
                     wrapMode: Text.WordWrap
-                    maximumLineCount: 2
+                    maximumLineCount: root.sideways ? 1 : 2
                     elide: Text.ElideRight
                     opacity: playerColumn.infoIn * root._detail
                     transform: Translate { y: (1 - playerColumn.infoIn) * 14 }
@@ -834,7 +862,7 @@ Item {
                     }
                     TransportButton { icon: "skip_previous"; Accessible.name: I18n.t("Previous track"); iconColor: Theme.fgSurface; onClicked: Player.previous() }
                     PlayButton {
-                        size: root.layoutCompact ? 72 : 96
+                        size: root.sideways ? 64 : root.layoutCompact ? 72 : 96
                         playing: Player.playing
                         loading: Player.buffering
                         spin: Player.isLocal === true

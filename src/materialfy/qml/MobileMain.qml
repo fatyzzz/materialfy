@@ -31,7 +31,13 @@ Window {
     // таймер сна (меню трека)
     readonly property SleepTimer sleepTimer: SleepTimer {}
 
-    // Разделы нижней навигации; остальные страницы открываются поверх раздела (стек Router)
+    // Широкое окно (телефон боком, планшет): навигация — колонкой слева, как советует MD3: внизу она отнимала
+    // у телефона, повёрнутого боком, четверть высоты
+    readonly property bool wide: width >= 600
+    // Планшет боком: плеер в две колонки, как на десктопе
+    readonly property bool tablet: width >= 840 && height >= 600
+
+    // Разделы навигации; остальные страницы открываются поверх раздела (стек Router)
     readonly property var sections: [
         { name: "home", icon: "home", text: I18n.t("Home") },
         { name: "search", icon: "search", text: I18n.t("Search") },
@@ -61,6 +67,14 @@ Window {
     Binding {
         target: Theme; property: "safeBottom"
         value: MobileShell.android ? Math.max(safe.SafeArea.margins.bottom, 0) : 16
+    }
+    Binding {
+        target: Theme; property: "safeLeft"
+        value: MobileShell.android ? Math.max(safe.SafeArea.margins.left, 0) : 0
+    }
+    Binding {
+        target: Theme; property: "safeRight"
+        value: MobileShell.android ? Math.max(safe.SafeArea.margins.right, 0) : 0
     }
     Item { id: safe; anchors.fill: parent }
 
@@ -208,7 +222,9 @@ Window {
         Item {
             id: content
             anchors.fill: parent
-            anchors.bottomMargin: navBar.height
+            anchors.leftMargin: win.wide ? navBar.width : Theme.safeLeft
+            anchors.rightMargin: Theme.safeRight
+            anchors.bottomMargin: win.wide ? Theme.safeBottom : navBar.height
 
             // Полоса под статус-баром: при прокрутке страница уходит под неё, а не под значки
             Rectangle {
@@ -333,8 +349,9 @@ Window {
 
         MobileNavBar {
             id: navBar
-            anchors.left: parent.left
-            anchors.right: parent.right
+            rail: win.wide
+            width: rail ? implicitWidth : parent.width
+            height: rail ? parent.height : implicitHeight
             anchors.bottom: parent.bottom
             items: win.sections
             current: win.section
@@ -361,7 +378,7 @@ Window {
         NowPlaying {
             id: nowPlaying
             anchors.fill: parent
-            compact: true
+            compact: !win.tablet
             collapseTarget: miniPlayer
             collapseCover: miniPlayer.coverItem
             z: 100
@@ -550,7 +567,7 @@ Window {
         anchors.fill: parent
         // над мини-плеером и навигацией (в полноэкранном плеере — над полосой навигации системы)
         bottomMargin: nowPlaying.open ? Theme.safeBottom + 24
-                    : navBar.height + (Player.hasTrack ? miniPlayer.height + 8 : 0) + 12
+                    : (win.wide ? Theme.safeBottom : navBar.height) + (Player.hasTrack ? miniPlayer.height + 8 : 0) + 12
         z: 2200
     }
     Timer {
