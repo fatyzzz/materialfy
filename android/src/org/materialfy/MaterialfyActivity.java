@@ -100,6 +100,9 @@ public class MaterialfyActivity extends QtActivity
                 sendBack();
             return true;
         }
+        // Кнопки проводной гарнитуры: Qt съел бы их молча, а необработанные окно само отдаёт медиасессии
+        if (Build.VERSION.SDK_INT >= 31 && KeyEvent.isMediaSessionKey(event.getKeyCode()))
+            return false;
         return super.dispatchKeyEvent(event);
     }
 

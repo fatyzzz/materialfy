@@ -23,6 +23,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaMetadataRetriever;
+import android.media.VolumeProvider;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.wifi.WifiManager;
@@ -83,6 +84,11 @@ public class PlaybackService extends Service
     private static boolean starting;
     // ссылка на Canvas текущего трека (MobileMain спрашивает её, только когда фон уведомления по Canvas)
     private static String latestCanvas = "";
+    private static int remotePercent = -1;
+    private static boolean remoteAdjustable;
+    // шаг кнопки громкости: 5 %, как 20 делений шкалы
+    private static final int VOLUME_STEPS = 20;
+    private VolumeProvider remoteVolume;
 
     private MediaSession session;
     private NotificationManager notifications;
@@ -90,6 +96,8 @@ public class PlaybackService extends Service
     private AudioFocusRequest focusRequest;
     private boolean hasFocus;
     private boolean resumeOnFocusGain;
+    // пауза из-за фокуса уже дошла до плеера: если он снова играет, продолжил сам пользователь
+    private boolean pausedForFocus;
     private boolean foreground;
     private boolean noisyRegistered;
     private PowerManager.WakeLock wakeLock;
@@ -138,6 +146,7 @@ public class PlaybackService extends Service
     private static final long RESUME_WAIT_MS = 5 * 60 * 1000;
     private final Runnable giveUpResume = () -> {
         resumeOnFocusGain = false;
+        pausedForFocus = false;
         apply();
     };
 
@@ -147,11 +156,13 @@ public class PlaybackService extends Service
             hasFocus = true;
             if (resumeOnFocusGain) {
                 resumeOnFocusGain = false;
+                pausedForFocus = false;
                 MobileBridge.send("play", 0);
             }
             break;
         case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
             // звонок, навигатор: пауза и продолжение, когда фокус вернут
+            hasFocus = false;
             if (latest.playing && latest.local) {
                 resumeOnFocusGain = true;
                 MobileBridge.send("pause", 0);
@@ -159,9 +170,13 @@ public class PlaybackService extends Service
             break;
         case AudioManager.AUDIOFOCUS_LOSS:
             hasFocus = false;
+            boolean waited = resumeOnFocusGain;
             resumeOnFocusGain = false;
+            pausedForFocus = false;
             if (latest.playing && latest.local)
                 MobileBridge.send("pause", 0);
+            else if (waited)
+                apply();   // ждали возврата фокуса, а его забрали насовсем: отпустить сервис и блокировки
             break;
         default:
             break;
@@ -179,6 +194,18 @@ public class PlaybackService extends Service
             latest.liked = liked;
             if (running != null)
                 running.apply();
+        });
+    }
+
+    // Играет другое устройство (Connect): кнопки громкости телефона меняют его громкость, а не свою.
+    // percent < 0 — играет этот телефон; adjustable=false — устройство не даёт менять громкость
+    static void setRemoteVolume(int percent, boolean adjustable)
+    {
+        MAIN.post(() -> {
+            remotePercent = percent;
+            remoteAdjustable = adjustable;
+            if (running != null)
+                running.applyVolume();
         });
     }
 
@@ -258,6 +285,7 @@ public class PlaybackService extends Service
         }
         // startForegroundService требует startForeground в течение нескольких секунд — сразу
         goForeground(buildNotification());
+        applyVolume();
         apply();
     }
 
@@ -305,6 +333,8 @@ public class PlaybackService extends Service
         releaseLocks();
         // сессию не освобождаем — она общая с MediaBrowser; плеерам системы — «остановлено»
         if (session != null) {
+            if (remoteVolume != null)
+                session.setPlaybackToLocal(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
             session.setPlaybackState(new PlaybackState.Builder()
                                          .setState(PlaybackState.STATE_STOPPED, 0, 0f, SystemClock.elapsedRealtime())
                                          .build());
@@ -369,6 +399,11 @@ public class PlaybackService extends Service
                                                s.positionNow(), s.clockRunning ? 1f : 0f, SystemClock.elapsedRealtime())
                                      .build());
 
+        if (resumeOnFocusGain && s.playing == pausedForFocus) {
+            // пауза дошла до плеера; а если он снова играет, пользователь не стал ждать конца звонка
+            resumeOnFocusGain = !s.playing;
+            pausedForFocus = !s.playing;
+        }
         // pausa por foco temporário (уведомление, звонок): мы сами продолжим, так что сервис и блокировки не отпускаем,
         // иначе Xiaomi убивает процесс на паузе с погашенным экраном и музыка не возвращается
         boolean waitingFocus = resumeOnFocusGain && !s.playing;
@@ -376,7 +411,9 @@ public class PlaybackService extends Service
         if (waitingFocus)
             MAIN.postDelayed(giveUpResume, RESUME_WAIT_MS);
         if (s.playing && s.local) {
-            requestFocus();
+            // пока пауза из-за фокуса ещё в пути к плееру, фокус обратно не отбираем
+            if (!resumeOnFocusGain && !requestFocus())
+                MobileBridge.send("pause", 0);   // идёт звонок: система не даёт фокус, музыка не должна играть поверх
             setNoisy(true);
             acquireLocks();
         } else if (waitingFocus) {
@@ -400,6 +437,41 @@ public class PlaybackService extends Service
             stopForegroundCompat(false);
             notifications.notify(NOTIFICATION_ID, notification);
         }
+    }
+
+    private void applyVolume()
+    {
+        if (session == null)
+            return;
+        if (remotePercent < 0) {
+            if (remoteVolume != null) {
+                remoteVolume = null;
+                session.setPlaybackToLocal(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
+            }
+            return;
+        }
+        int control = remoteAdjustable ? VolumeProvider.VOLUME_CONTROL_ABSOLUTE : VolumeProvider.VOLUME_CONTROL_FIXED;
+        int steps = Math.round(remotePercent * VOLUME_STEPS / 100f);
+        if (remoteVolume != null && remoteVolume.getVolumeControl() == control) {
+            if (remoteVolume.getCurrentVolume() != steps)
+                remoteVolume.setCurrentVolume(steps);
+            return;
+        }
+        remoteVolume = new VolumeProvider(control, VOLUME_STEPS, steps) {
+            @Override
+            public void onSetVolumeTo(int volume) { change(volume); }
+
+            @Override
+            public void onAdjustVolume(int direction) { change(getCurrentVolume() + direction); }
+
+            private void change(int volume)
+            {
+                int next = Math.max(0, Math.min(VOLUME_STEPS, volume));
+                setCurrentVolume(next);
+                MobileBridge.send("volume", next * 100L / VOLUME_STEPS);
+            }
+        };
+        session.setPlaybackToRemote(remoteVolume);
     }
 
     private void updateIsland()
@@ -506,10 +578,10 @@ public class PlaybackService extends Service
             stopForeground(remove);
     }
 
-    private void requestFocus()
+    private boolean requestFocus()
     {
         if (hasFocus)
-            return;
+            return true;
         int result;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (focusRequest == null) {
@@ -528,11 +600,13 @@ public class PlaybackService extends Service
             result = audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
         }
         hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasFocus;
     }
 
     private void abandonFocus()
     {
-        if (!hasFocus || audio == null)
+        // и без фокуса: после временной потери запрос ещё стоит в очереди системы и вернул бы его закрытому плееру
+        if (audio == null)
             return;
         hasFocus = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null)
