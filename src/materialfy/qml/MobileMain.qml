@@ -487,6 +487,9 @@ Window {
         } else if (id === "share:track") {
             Catalog.copyLink(Catalog.trackUrl(track))
             snackbar.show(I18n.t("Link copied"))
+        } else if (id === "share:universal") {
+            Catalog.copyLink(Catalog.universalUrl(track.uri ?? ""))
+            snackbar.show(I18n.t("Link copied"))
         } else if (id.startsWith("share:artist:")) {
             Catalog.copyLink(Catalog.artistUrl(id.slice("share:artist:".length)))
             snackbar.show(I18n.t("Link copied"))

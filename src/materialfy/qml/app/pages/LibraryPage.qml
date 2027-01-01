@@ -234,6 +234,8 @@ Item {
             items.push({ id: "unsave", text: k === "artist" ? I18n.t("Unfollow artist") : I18n.t("Remove from library"), icon: "remove_circle" })
         }
         items.push({ separator: true }, { id: "link", text: I18n.t("Copy link"), icon: "content_copy", enabled: (e.uri ?? "") !== "" })
+        if (Catalog.universalUrl(e.uri ?? "") !== "")
+            items.push({ id: "universal", text: I18n.t("Copy link for any service"), icon: "link" })
         return items
     }
     function _menuAction(id) {
@@ -265,6 +267,9 @@ Item {
             notify(I18n.t("Removed from library"), I18n.t("Undo"), () => Library.toggleSaved(e.uri))
         } else if (id === "link") {
             Catalog.copyLink(Catalog.uriUrl(e.uri))
+            notify(I18n.t("Link copied"))
+        } else if (id === "universal") {
+            Catalog.copyLink(Catalog.universalUrl(e.uri))
             notify(I18n.t("Link copied"))
         }
     }

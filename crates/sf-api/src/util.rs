@@ -31,6 +31,17 @@ pub fn open_spotify_url(uri: &str) -> Option<String> {
     Some(format!("https://open.spotify.com/{kind}/{id}"))
 }
 
+/// Страница song.link (Odesli), где ту же песню или альбом открывают в любом сервисе. Адрес строится из id
+/// Spotify, запрос к ним отсюда не уходит. Исполнителей и выпуски они по id не находят — None.
+pub fn universal_url(uri: &str) -> Option<String> {
+    let host = match uri_kind(uri)? {
+        "track" => "song.link",
+        "album" => "album.link",
+        _ => return None,
+    };
+    Some(format!("https://{host}/s/{}", uri_id(uri)?))
+}
+
 /// Сид из QML-формы "artist:ID" | "track:ID" | "album:ID" | "playlist:ID" или полного URI → spotify:<kind>:<id>.
 pub fn seed_uri(seed: &str) -> Option<String> {
     if seed.starts_with("spotify:") {
@@ -122,6 +133,15 @@ mod tests {
         assert_eq!(uri_id("spotify:track:abc"), Some("abc"));
         assert_eq!(uri_kind("spotify:playlist:x"), Some("playlist"));
         assert_eq!(open_spotify_url("spotify:album:z").as_deref(), Some("https://open.spotify.com/album/z"));
+    }
+
+    #[test]
+    fn universal_links_cover_songs_and_albums_only() {
+        assert_eq!(universal_url("spotify:track:a").as_deref(), Some("https://song.link/s/a"));
+        assert_eq!(universal_url("spotify:album:b").as_deref(), Some("https://album.link/s/b"));
+        assert_eq!(universal_url("spotify:artist:c"), None);
+        assert_eq!(universal_url("spotify:local:x:y:z:1"), None);
+        assert_eq!(universal_url("spotify:track:"), None);
     }
 
     #[test]
