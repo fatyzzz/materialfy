@@ -112,6 +112,11 @@ async fn run(api: Arc<ApiGateway>, call: ApiCall) -> ApiReply {
                         RemoteAction::Volume(percent) => client.set_volume(*percent, device).await,
                         RemoteAction::Shuffle(on) => client.set_shuffle(*on, device).await,
                         RemoteAction::Repeat(mode) => client.set_repeat(mode.api_name(), device).await,
+                        // у Web API такой команды нет — только у Connect
+                        RemoteAction::Video(_) => Err(ApiError::Status {
+                            status: 501,
+                            message: mf_i18n::t("Couldn't switch between video and audio"),
+                        }),
                     }
                 }
                 Err(error) => Err(error),

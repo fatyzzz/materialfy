@@ -163,6 +163,8 @@ pub struct PlayerSnapshot {
     pub smart_shuffle: bool,
     /// Smart Shuffle можно включить (плейлист на этом ПК)
     pub smart_shuffle_available: bool,
+    /// Клип на другом устройстве: Some(false) — можно включить, Some(true) — идёт, None — нет
+    pub video: Option<bool>,
     pub repeat: Repeat,
     /// индекс строки section=current в queue, -1 — нет
     pub current_index: i32,

@@ -2348,6 +2348,49 @@ fn a_single_song_keeps_shuffle_on() {
     assert_eq!(local_load(&one, false).shuffle, None);
 }
 
+#[test]
+fn a_video_started_here_plays_on_the_device_and_comes_back_as_audio() {
+    let mut core = headless();
+    core.local_ready = true;
+    core.local.connected = true;
+    core.local.playback = Playback::Playing;
+    core.local.track = Some(LocalTrack { uri: "spotify:track:a".into(), ..Default::default() });
+    core.play_video_on("tv".into());
+    let videos = |core: &mut Core| -> Vec<RemoteAction> {
+        std::mem::take(&mut core.effects)
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Api(ApiCall::Remote { action: action @ RemoteAction::Video(_), .. }) => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(videos(&mut core).is_empty(), "the device has not offered the video yet");
+    core.local.playback = Playback::Stopped;
+    core.local.track = None;
+    let arrive = |core: &mut Core, video| {
+        core.poll_remote();
+        let state = RemoteState { video, ..remote_snapshot("tv", "spotify:track:a", true).state };
+        core.handle_api(ApiReply::Playback { seq: core.remote_poll_seq, result: Ok(Some(state)) });
+    };
+    arrive(&mut core, Some(false));
+    assert_eq!(videos(&mut core), [RemoteAction::Video(true)]);
+    arrive(&mut core, Some(true));
+    core.set_video(false);
+    assert_eq!(videos(&mut core), [RemoteAction::Video(false)]);
+    arrive(&mut core, Some(false));
+    assert!(engine_commands(&mut core).contains(&PlayerCommand::Transfer), "audio comes back to this computer");
+}
+
+#[test]
+fn a_device_without_video_keeps_the_song() {
+    let mut core = headless();
+    core.play_video_on("speaker".into());
+    core.video_pending = Some((true, Instant::now() - Duration::from_secs(21)));
+    core.tick();
+    assert!(core.video_pending.is_none());
+}
+
 // ---- Контекст и история ----------------------------------------------------------------------------
 
 #[test]

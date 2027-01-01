@@ -64,6 +64,8 @@ pub(crate) enum Command {
     SetRepeat(Repeat),
     SetShuffle(bool),
     SetSmartShuffle(bool),
+    SetVideo(bool),
+    PlayVideoOn(String),
     SetVolume(f64),
     SetLevelsWanted(bool),
     SetAutoplay(bool),
@@ -332,6 +334,8 @@ impl Actor {
             Command::SetRepeat(repeat) => core.set_repeat(repeat.to_engine()),
             Command::SetShuffle(value) => core.set_shuffle(value),
             Command::SetSmartShuffle(value) => core.set_smart_shuffle(value),
+            Command::SetVideo(on) => core.set_video(on),
+            Command::PlayVideoOn(device) => core.play_video_on(device),
             Command::SetVolume(value) => core.set_volume(crate::volume_to_u16(value)),
             Command::SetLevelsWanted(value) => {
                 core.levels_wanted = value;
@@ -445,6 +449,7 @@ impl Actor {
             shuffle: core.shuffle_wanted,
             smart_shuffle: core.smart_shuffle(),
             smart_shuffle_available: core.smart_shuffle_available(),
+            video: core.remote_video(),
             repeat: Repeat::from_engine(now.as_ref().map_or(core.local.repeat, |now| now.repeat)),
             current_index: if queue.first().is_some_and(|row| row.section == QueueSection::Current) { 0 } else { -1 },
             error_text: core.error_text.clone(),
@@ -500,6 +505,7 @@ impl Actor {
             || old.smart_shuffle != next.smart_shuffle
             || old.smart_shuffle_available != next.smart_shuffle_available
             || old.repeat != next.repeat
+            || old.video != next.video
         {
             events.push(PlayerEvent::ModeChanged);
         }

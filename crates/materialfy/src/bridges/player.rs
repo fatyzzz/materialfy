@@ -57,6 +57,8 @@ pub mod qobject {
         /// Smart Shuffle: перемешивание с рекомендациями Spotify (shuffle при этом тоже true)
         #[qproperty(bool, smart_shuffle, cxx_name = "smartShuffle", READ, WRITE = set_smart_shuffle, NOTIFY = mode_changed)]
         #[qproperty(bool, smart_shuffle_available, cxx_name = "smartShuffleAvailable", READ, NOTIFY = mode_changed)]
+        /// Клип на другом устройстве: "audio" — можно включить, "video" — идёт, "" — недоступен
+        #[qproperty(QString, video_mode, cxx_name = "videoMode", READ, NOTIFY = mode_changed)]
         #[qproperty(QString, repeat, READ, WRITE = set_repeat, NOTIFY = mode_changed)]
         #[qproperty(*mut QObject, queue, READ = queue_ptr, CONSTANT)]
         #[qproperty(i32, current_index, cxx_name = "currentIndex", READ, NOTIFY = queue_changed)]
@@ -161,6 +163,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "cycleRepeat"]
         fn cycle_repeat(self: Pin<&mut Player>);
+        /// Клип (true) или песня на устройстве, которое играет сейчас.
+        #[qinvokable]
+        #[cxx_name = "setVideo"]
+        fn set_video(self: Pin<&mut Player>, on: bool);
+        /// Перенести воспроизведение на устройство и включить там клип.
+        #[qinvokable]
+        #[cxx_name = "playVideoOn"]
+        fn play_video_on(self: Pin<&mut Player>, device_id: &QString);
         /// Кнопка перемешивания: выкл → перемешивание → Smart Shuffle (где доступен) → выкл.
         #[qinvokable]
         #[cxx_name = "cycleShuffle"]
@@ -252,6 +262,7 @@ pub struct PlayerRust {
     shuffle: bool,
     smart_shuffle: bool,
     smart_shuffle_available: bool,
+    video_mode: QString,
     repeat: QString,
     queue: UniquePtr<DictListModel>,
     current_index: i32,
@@ -317,6 +328,7 @@ impl Default for PlayerRust {
             shuffle: false,
             smart_shuffle: false,
             smart_shuffle_available: false,
+            video_mode: QString::default(),
             repeat: QString::from(Repeat::Off.as_str()),
             queue: DictListModel::create(ModelKind::Queue),
             current_index: -1,
@@ -497,6 +509,14 @@ impl qobject::Player {
         this.mode_set_at = Some(Instant::now());
         self.mode_changed();
         ctx().services.player.set_smart_shuffle(value);
+    }
+
+    fn set_video(self: Pin<&mut Self>, on: bool) {
+        ctx().services.player.set_video(on);
+    }
+
+    fn play_video_on(self: Pin<&mut Self>, device_id: &QString) {
+        ctx().services.player.play_video_on(device_id.to_string());
     }
 
     fn cycle_shuffle(self: Pin<&mut Self>) {
@@ -915,6 +935,11 @@ impl qobject::Player {
         }
         if self.smart_shuffle_available != s.smart_shuffle_available {
             self.as_mut().rust_mut().smart_shuffle_available = s.smart_shuffle_available;
+            self.as_mut().mode_changed();
+        }
+        let video_mode = QString::from(s.video.map_or("", |on| if on { "video" } else { "audio" }));
+        if self.video_mode != video_mode {
+            self.as_mut().rust_mut().video_mode = video_mode;
             self.as_mut().mode_changed();
         }
     }
