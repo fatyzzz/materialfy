@@ -1,0 +1,10 @@
+{
+  "id": "org.materialfy.tv",
+  "version": "0.2.0",
+  "vendor": "Materialfy",
+  "type": "native",
+  "main": "bin/materialfy-tv",
+  "title": "Materialfy TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png"
+}

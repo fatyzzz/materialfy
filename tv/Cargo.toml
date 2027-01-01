@@ -1,0 +1,59 @@
+[workspace]
+
+[package]
+name = "materialfy-tv"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Materialfy for TVs: browses, searches and plays Spotify on the TV itself, by remote control"
+
+[dependencies]
+librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-connect = { version = "0.8", default-features = false }
+librespot-discovery = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots", "with-libmdns"] }
+librespot-metadata = { version = "0.8", default-features = false }
+librespot-playback = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-protocol = { version = "0.8", default-features = false }
+# the same as librespot's: only to build and read its messages
+protobuf = "3.7.2"
+ab_glyph = "0.2"
+anyhow = "1"
+env_logger = { version = "0.11", default-features = false }
+futures = "0.3"
+http = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+log = "0.4"
+# read the Canvas's .mp4 and H.264
+mp4 = "0.14"
+openh264 = "0.9"
+mf-lyrics = { path = "../crates/mf-lyrics" }
+qrcode = { version = "0.14", default-features = false }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+sdl2 = { version = "0.38", features = ["unsafe_textures"] }
+serde_json = "1"
+sha1 = "0.10"
+# Wrapped's mp3 previews; librespot already brings the same version
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+# same fork and rev as the main workspace's Cargo.toml; change both together
+[patch.crates-io]
+hyper-proxy2 = { git = "https://github.com/crmne/hyper-proxy2", rev = "efca4811371ddae81c06be168de54194938d70b1" }
+librespot-audio = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-connect = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-core = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-discovery = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-metadata = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-oauth = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-playback = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+librespot-protocol = { git = "https://github.com/fatyzzz/librespot", rev = "2e11919ca0ab2aec377940e3a4aadaf2aa4a8367" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# drawing needs area, color, focus and target; wrapping them in a struct would only hide that
+[lints.clippy]
+too_many_arguments = "allow"
