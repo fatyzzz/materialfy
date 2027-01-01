@@ -78,6 +78,8 @@ pub enum SettingKey {
     LyricsAnimate,
     /// показывать метку источника текста
     LyricsShowSource,
+    /// Латиница под строками текста на других письменностях
+    LyricsRomanized,
     /// сдвиг синхронизации в миллисекундах (-500..500)
     LyricsSyncMs,
     /// "system" | "full" | "reduced" → Theme.reducedMotion
@@ -211,7 +213,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 98] = [
+    pub const ALL: [SettingKey; 99] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -245,6 +247,7 @@ impl SettingKey {
         SettingKey::LyricsLineSpacing,
         SettingKey::LyricsAnimate,
         SettingKey::LyricsShowSource,
+        SettingKey::LyricsRomanized,
         SettingKey::LyricsSyncMs,
         SettingKey::Animations,
         SettingKey::LowPowerMode,
@@ -349,6 +352,7 @@ impl SettingKey {
             LyricsLineSpacing => "lyricsLineSpacing",
             LyricsAnimate => "lyricsAnimate",
             LyricsShowSource => "lyricsShowSource",
+            LyricsRomanized => "lyricsRomanized",
             LyricsSyncMs => "lyricsSyncMs",
             Animations => "animations",
             LowPowerMode => "lowPowerMode",
@@ -467,6 +471,7 @@ impl SettingKey {
             LyricsLineSpacing => Float(1.0),
             LyricsAnimate => Bool(true),
             LyricsShowSource => Bool(true),
+            LyricsRomanized => Bool(false),
             LyricsSyncMs => Int(0),
             Animations => Str("system".into()),
             LowPowerMode => Str("auto".into()),
@@ -1298,7 +1303,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 98);
+        assert_eq!(SettingKey::ALL.len(), 99);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());
@@ -1658,7 +1663,7 @@ mod tests {
             "lyricsTextAlign", "lyricsFillMode", "lyricsVisibleLines", "lyricsHighlight",
             "lyricsActiveScale", "lyricsIdleScale", "lyricsWordBounce", "lyricsDimOpacity",
             "lyricsScrollMs", "lyricsStaggerMs", "lyricsBlurAmount",
-            "lyricsLineSpacing", "lyricsAnimate", "lyricsShowSource", "lyricsSyncMs",
+            "lyricsLineSpacing", "lyricsAnimate", "lyricsShowSource", "lyricsRomanized", "lyricsSyncMs",
             "animations", "lowPowerMode", "gpuPreference", "rightPanelOpen", "rightPanelTab", "sidebarCollapsed", "windowWidth",
             "windowHeight", "windowX", "windowY", "windowMaximized", "closeToTray", "wheelStep", "floatingPlayer", "floatingPlayerStyle",
             "taskbarWidgetPos", "floatingKeyHints", "floatingHideFullscreen", "floatingHideMaximized", "floatingOffsetX", "floatingScale", "floatingEdge", "floatingFreeX", "floatingFreeY", "libraryView",

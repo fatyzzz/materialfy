@@ -52,6 +52,8 @@ Item {
     readonly property real spacingScale: baseSpacingScale * Settings.lyricsLineSpacing
     readonly property real highlightMultiplier: Settings.lyricsHighlight
     property bool showSource: Settings.lyricsShowSource
+    // латиница под строками, по индексам lines; в предпросмотре стилей её нет
+    property var romanized: Settings.lyricsRomanized && !previewMode && !_file ? Lyrics.romanized : []
 
     // Число видимых строк вокруг активной: "one"/"1" → 0, "three"/"3" → 1, "all"/"15" → все,
     // либо любое число N из ползунка «Видимые строки» (показывает N строк вокруг текущей).
@@ -652,6 +654,7 @@ Item {
         readonly property var modelData: root._lines[index] ?? ({ gap: true, t: 0, e: 0 })
 
         readonly property bool isGap: !!modelData.gap
+        readonly property string romanized: isGap ? "" : (root.romanized[index] ?? "")
         readonly property bool isActive: index === root.activeIndex
         // Активна всегда строго одна строка (isActive): две строки никогда не поют одновременно.
         // Входящая строка начинает плавно раскрываться в масштабе и чёткости синхронно с упреждением прокрутки
@@ -700,7 +703,7 @@ Item {
         // Раскрывается она вместе с прокруткой (scrollIndex), чтобы колонка не дёргалась.
         readonly property real restHeight: isGap
             ? ((isActive || index === root.scrollIndex) ? root.rowH * 1.1 + root.lineGap : 0.01)
-            : wordsBox.height + root.lineGap
+            : wordsBox.height + reading.height + root.lineGap
         height: restHeight
         clip: isGap
 
@@ -786,7 +789,7 @@ Item {
             x: -root.sidePad * 0.6
             y: -root.lineGap * 0.3
             width: line.width + root.sidePad * 1.2
-            height: wordsBox.height + root.lineGap * 0.6
+            height: wordsBox.height + reading.height + root.lineGap * 0.6
             radius: Theme.shape.large
             color: root.textColor
             opacity: line.hovered && !line.isGap ? 0.08 : 0
@@ -927,6 +930,28 @@ Item {
                         y: (wordsBox.layout.pos[index]?.row ?? 0) * line.rowH
                     }
                 }
+            }
+        }
+
+        // Латиница под строкой: уменьшается и гаснет вместе с ней
+        Text {
+            id: reading
+            visible: line.romanized !== ""
+            y: wordsBox.height
+            width: line.width
+            height: visible ? implicitHeight : 0
+            text: line.romanized
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            horizontalAlignment: root.align === "center" ? Text.AlignHCenter : (root.align === "right" ? Text.AlignRight : Text.AlignLeft)
+            color: root.textColor
+            font.family: Theme.fontFamily
+            font.pixelSize: Math.round(root.fontSize * 0.5)
+            opacity: wordsBox.fadeOpacity * 0.8
+            transform: Scale {
+                origin.x: root.align === "center" ? reading.width / 2 : (root.align === "right" ? reading.width : 0)
+                xScale: line.lineScale
+                yScale: line.lineScale
             }
         }
 

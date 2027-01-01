@@ -337,6 +337,8 @@
   "Line spacing": "Espaçamento entre linhas",
   "{0}% of the style spacing": "{0}% do espaçamento do estilo",
   "Smooth scrolling, cascade transitions and line shifts. Turn off for instant updates": "Rolagem suave, transições em cascata e deslizamento. Desative para tudo ser instantâneo",
+  "Romanized lyrics": "Letra romanizada",
+  "Shows how Japanese, Korean, Chinese and other scripts read in Latin letters, under each line": "Mostra embaixo de cada verso como se lê japonês, coreano, chinês e outras escritas em letras latinas",
   "Lyrics source label": "Rótulo da fonte",
   "Shows the source badge (e.g. “Spotify · line by line”)": "Mostra o rótulo da fonte no canto inferior (ex.: \"Spotify · linha por linha\")",
   "Sync adjustment": "Ajuste de sincronia",

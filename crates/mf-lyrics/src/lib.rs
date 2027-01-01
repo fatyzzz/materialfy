@@ -5,6 +5,7 @@
 //! (по словам) → Musixmatch richsync (по словам) → LRCLIB (строки) → Musixmatch subtitles → NetEase LRC.
 //! У построчных текстов время слов интерполируется. Формат результата и кэша (JSON) — по ключам как в Python.
 pub mod lrc;
+pub mod romanize;
 pub mod sources;
 pub mod text;
 
