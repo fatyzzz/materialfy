@@ -1308,6 +1308,30 @@ fn stale_queue_response_after_local_reorder_does_not_undo_it() {
 }
 
 #[test]
+fn removing_a_queued_row_takes_only_that_row_and_a_late_reply_does_not_bring_it_back() {
+    let mut core = with_local_manual_queue();
+    let before = queue_uris(&core).1.iter().map(|uri| uri.to_string()).collect::<Vec<_>>();
+    core.refresh_queue(true);
+    let outstanding = core.queue_seq;
+    core.remove_manual(1);
+    let left = vec!["spotify:track:a", "spotify:track:c", "spotify:track:ctx"];
+    assert_eq!(queue_uris(&core).1, left);
+    assert_eq!(
+        engine_commands(&mut core),
+        [
+            PlayerCommand::ClearQueue,
+            PlayerCommand::AddToQueue("spotify:track:a".into()),
+            PlayerCommand::AddToQueue("spotify:track:c".into()),
+        ]
+    );
+    let stale: Vec<&str> = before.iter().map(String::as_str).collect();
+    answer_queue(&mut core, outstanding, Ok(fetched("spotify:track:playing", &stale)));
+    assert_eq!(queue_uris(&core).1, left);
+    core.remove_manual(2);
+    assert_eq!(queue_uris(&core).1, left, "a context row is not in the queue section");
+}
+
+#[test]
 fn moving_a_queued_row_keeps_pending_additions_on_their_own_song() {
     let mut core = headless();
     playing(&mut core, "spotify:track:playing");

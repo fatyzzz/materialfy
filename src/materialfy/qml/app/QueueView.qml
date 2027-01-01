@@ -307,14 +307,21 @@ Item {
                 track: root.rowData(cell.index, cell.model.uid, cell.model.title)
                 current: cell.sec === "current"
                 draggable: cell.m >= 0 && Player.queueReorderable
+                removable: cell.m >= 0 && Player.queueReorderable === true
                 reserveHandle: Player.queueReorderable === true
                 dragging: cell.lifted && root.dragFrom >= 0
                 activeFocusOnTab: true
                 onActivated: Player.playQueueRow(cell.model.uid)
+                onRemoved: Player.removeManual(cell.m)
                 onDragStarted: root.beginDrag(cell.m)
                 onDragMoved: dy => root.updateDrag(dy)
                 onDragFinished: root.endDrag()
                 Keys.onPressed: e => {
+                    if (e.key === Qt.Key_Delete && row.removable) {
+                        Player.removeManual(cell.m)
+                        e.accepted = true
+                        return
+                    }
                     if (!(e.modifiers & Qt.ControlModifier) || cell.m < 0 || !Player.queueReorderable)
                         return
                     if (e.key === Qt.Key_Up && cell.m > 0) {

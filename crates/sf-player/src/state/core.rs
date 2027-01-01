@@ -2185,6 +2185,23 @@ impl Core {
         self.resync_local_queue();
     }
 
+    /// Убрать одну строку «Далее в очереди» (только локально). Строку, добавленную с другого устройства,
+    /// убрать нельзя: в manual_queue её нет, а переписать можно только свою очередь.
+    pub fn remove_manual(&mut self, index: usize) {
+        if !self.queue_locally_reorderable() || index >= self.queued_rows_len() {
+            return;
+        }
+        let Some(queue) = &mut self.queue else {
+            return;
+        };
+        let Some(at) = self.manual_queue.iter().position(|uri| uri == queue.next[index].uri()) else {
+            return;
+        };
+        queue.next.remove(index);
+        self.remove_manual_queue_row(at);
+        self.resync_local_queue();
+    }
+
     /// Вставка в позицию «Далее в очереди» (только локально, иначе — в конец, как «В очередь»).
     pub fn insert_manual(&mut self, items: Vec<TrackItem>, position: usize) {
         if !self.queue_locally_reorderable() {

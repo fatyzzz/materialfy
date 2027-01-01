@@ -11,6 +11,8 @@ Item {
     property var track: ({})              // строка Player.queue (QUEUE_KEYS)
     property bool current: false
     property bool draggable: false
+    // строку можно убрать из очереди: свайп влево на телефоне, Delete на клавиатуре (QueueView)
+    property bool removable: false
     // место под ручку: только когда очередь вообще можно переставлять — иначе пустые 32 px слева у каждой строки
     property bool reserveHandle: true
     property bool dragging: false
@@ -19,6 +21,7 @@ Item {
     readonly property bool hovered: rowHover.hovered || Theme.mobile
 
     signal activated()
+    signal removed()
     signal dragStarted()
     signal dragMoved(real dy)
     signal dragFinished()
@@ -41,9 +44,39 @@ Item {
         return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
     }
 
+    // ---- Телефон: свайп влево — убрать из очереди (зеркально свайпу «в очередь» в TrackRow) ----
+    property real _swipeX: 0
+    readonly property real _removeAt: 88
+    readonly property bool _removeArmed: _swipeX <= -_removeAt
+    on_RemoveArmedChanged: if (removeSwipe.active) MobileShell.haptic()
+    NumberAnimation {
+        id: swipeBack
+        target: root; property: "_swipeX"; to: 0
+        duration: Theme.motion.spatialDefault
+        easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.motion.emphasizedDecelerate
+    }
+    Rectangle {
+        visible: root._swipeX < 0
+        anchors.right: parent.right
+        height: parent.height
+        width: -root._swipeX
+        clip: true
+        radius: Theme.shape.large
+        color: root._removeArmed ? Theme.errorContainer : Theme.surfaceContainerHighest
+        Behavior on color { ColorAnimation { duration: Theme.motion.effectsFast } }
+        Icon {
+            anchors.verticalCenter: parent.verticalCenter
+            x: parent.width - size - Math.min(24, Math.max(8, (parent.width - size) / 2))
+            name: "remove_circle"
+            size: 24
+            color: root._removeArmed ? Theme.fgErrorContainer : Theme.fgSurfaceVariant
+        }
+    }
+
     Rectangle {
         id: bg
         anchors.fill: parent
+        transform: Translate { x: root._swipeX }
         radius: Theme.shape.large
         color: root.dragging ? Theme.surfaceContainerHighest
              : root.current ? Qt.alpha(Theme.primary, 0.12) : "transparent"
@@ -69,6 +102,7 @@ Item {
 
     RowLayout {
         anchors.fill: parent
+        transform: Translate { x: root._swipeX }
         anchors.leftMargin: root.reserveHandle ? 2 : 10
         anchors.rightMargin: 10
         spacing: 10
@@ -205,6 +239,36 @@ Item {
     }
 
     HoverHandler { id: rowHover }
+
+    // Слой поверх строки, как в TrackRow: нажатие держит пассивно, жест забирает, когда палец поехал вбок.
+    // Ручка перетаскивания остаётся снаружи: её жест вертикальный и свой
+    Item {
+        anchors.fill: parent
+        anchors.leftMargin: root.reserveHandle ? 32 : 0
+        z: 10
+        DragHandler {
+            id: removeSwipe
+            target: null
+            enabled: Theme.mobile && root.removable && !root.dragging && !BackStack.hasOverlay
+            yAxis.enabled: false
+            // translation обнуляется раньше, чем приходит active=false: решение — по _swipeX
+            onTranslationChanged: {
+                if (!active)
+                    return
+                const x = Math.min(0, translation.x)
+                root._swipeX = x >= -root._removeAt ? x : -root._removeAt + (x + root._removeAt) * 0.3
+            }
+            onActiveChanged: if (active) swipeBack.stop()
+            onGrabChanged: transition => {
+                const released = transition === PointerDevice.UngrabExclusive
+                if (!released && transition !== PointerDevice.CancelGrabExclusive)
+                    return
+                if (released && root._removeArmed)
+                    root.removed()
+                swipeBack.restart()
+            }
+        }
+    }
     TapHandler {
         acceptedButtons: Qt.RightButton
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad   // касание — не правый клик: у него нет кнопок, TapHandler принял бы любой тап

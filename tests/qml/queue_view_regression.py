@@ -60,7 +60,7 @@ stubs={
 'QueueContextCard':'Item {property var context;signal clicked();implicitHeight:48;height:implicitHeight}',
 'QueueDropZone':'Item {property bool active;implicitHeight:40;height:implicitHeight}',
 'QueueSectionHeader':'Item {objectName:"qa-header";property string title;property int count;property string actionIcon;property string actionText;property string note;signal action();implicitHeight:32;height:implicitHeight}',
-'QueueRow':'Item {objectName:"qa-row-"+(track?.uid??"");property var track;property bool current;property bool compact;property bool draggable;property bool reserveHandle;property bool dragging;signal activated();signal dragStarted();signal dragMoved(real dy);signal dragFinished()}',
+'QueueRow':'Item {objectName:"qa-row-"+(track?.uid??"");property var track;property bool current;property bool compact;property bool draggable;property bool reserveHandle;property bool dragging;property bool removable;signal activated();signal removed();signal dragStarted();signal dragMoved(real dy);signal dragFinished()}',
 }
 for n,src in stubs.items():(base/(n+'.qml')).write_text('import QtQuick\n'+src)
 qml='''import QtQuick
