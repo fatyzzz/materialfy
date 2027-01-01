@@ -1,5 +1,5 @@
 // Social — mirror of SocialService: friend activity (friends: FriendActivity keys), messages (chats: Chat keys,
-// messages: ChatMessage keys of the open chatId) and the Jam the account is in
+// messages: ChatMessage keys of the open chatId), Spotify Wrapped (wrapped: WrappedPage keys) and the Jam the account is in
 // (jam: Jam keys with members; {} — none).
 use std::pin::Pin;
 use std::sync::Arc;
@@ -36,6 +36,9 @@ pub mod qobject {
         #[qproperty(QList_QVariant, messages, READ, NOTIFY = chat_changed)]
         #[qproperty(bool, chat_busy, cxx_name = "chatBusy", READ, NOTIFY = chat_changed)]
         #[qproperty(QString, chat_error, cxx_name = "chatError", READ, NOTIFY = chat_changed)]
+        #[qproperty(QList_QVariant, wrapped, READ, NOTIFY = wrapped_changed)]
+        #[qproperty(bool, wrapped_loading, cxx_name = "wrappedLoading", READ, NOTIFY = wrapped_changed)]
+        #[qproperty(QString, wrapped_error, cxx_name = "wrappedError", READ, NOTIFY = wrapped_changed)]
         #[qproperty(QMap_QString_QVariant, jam, READ, NOTIFY = jam_changed)]
         #[qproperty(bool, in_jam, cxx_name = "inJam", READ, NOTIFY = jam_changed)]
         #[qproperty(bool, jam_checked, cxx_name = "jamChecked", READ, NOTIFY = jam_state_changed)]
@@ -55,6 +58,9 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "chatChanged"]
         fn chat_changed(self: Pin<&mut Social>);
+        #[qsignal]
+        #[cxx_name = "wrappedChanged"]
+        fn wrapped_changed(self: Pin<&mut Social>);
         #[qsignal]
         #[cxx_name = "jamChanged"]
         fn jam_changed(self: Pin<&mut Social>);
@@ -78,6 +84,17 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "sendMessage"]
         fn send_message(self: &Social, content: &QString);
+        #[qinvokable]
+        #[cxx_name = "loadWrapped"]
+        fn load_wrapped(self: &Social);
+        /// Ask again how many people have opened their Wrapped.
+        #[qinvokable]
+        #[cxx_name = "refreshWrappedCounter"]
+        fn refresh_wrapped_counter(self: &Social);
+        /// Loop a 30-second piece behind a Wrapped story; "" stops it.
+        #[qinvokable]
+        #[cxx_name = "playPreview"]
+        fn play_preview(self: &Social, url: &QString);
         #[qinvokable]
         #[cxx_name = "refreshJam"]
         fn refresh_jam(self: &Social);
@@ -117,6 +134,9 @@ pub struct SocialRust {
     messages: QVariantList,
     chat_busy: bool,
     chat_error: QString,
+    wrapped: QVariantList,
+    wrapped_loading: bool,
+    wrapped_error: QString,
     jam: QVariantMap,
     in_jam: bool,
     jam_checked: bool,
@@ -139,6 +159,18 @@ impl qobject::Social {
 
     fn send_message(&self, content: &QString) {
         ctx().services.social.send_message(&content.to_string());
+    }
+
+    fn load_wrapped(&self) {
+        ctx().services.social.load_wrapped();
+    }
+
+    fn refresh_wrapped_counter(&self) {
+        ctx().services.social.refresh_wrapped_counter();
+    }
+
+    fn play_preview(&self, url: &QString) {
+        ctx().services.social.play_preview(&url.to_string());
     }
 
     fn refresh_jam(&self) {
@@ -179,6 +211,8 @@ impl qobject::Social {
         let chats = chat_list || prev.chats_loaded != next.chats_loaded || prev.chats_error != next.chats_error;
         let messages = !Arc::ptr_eq(&prev.messages, &next.messages);
         let chat = messages || prev.chat_id != next.chat_id || prev.chat_busy != next.chat_busy || prev.chat_error != next.chat_error;
+        let pages = !Arc::ptr_eq(&prev.wrapped, &next.wrapped);
+        let wrapped = pages || prev.wrapped_loading != next.wrapped_loading || prev.wrapped_error != next.wrapped_error;
         let jam = prev.jam != next.jam;
         let jam_state =
             prev.jam_checked != next.jam_checked || prev.jam_busy != next.jam_busy || prev.jam_error != next.jam_error;
@@ -191,6 +225,9 @@ impl qobject::Social {
         }
         if messages {
             this.messages = to_qlist(&next.messages);
+        }
+        if pages {
+            this.wrapped = to_qlist(&next.wrapped);
         }
         if jam {
             this.jam = next.jam.as_ref().map(to_qmap).unwrap_or_default();
@@ -209,6 +246,9 @@ impl qobject::Social {
         if chat {
             self.as_mut().chat_changed();
         }
+        if wrapped {
+            self.as_mut().wrapped_changed();
+        }
         if jam {
             self.as_mut().jam_changed();
         }
@@ -226,6 +266,8 @@ impl qobject::Social {
         this.chat_id = QString::from(snapshot.chat_id.as_str());
         this.chat_busy = snapshot.chat_busy;
         this.chat_error = QString::from(snapshot.chat_error.as_str());
+        this.wrapped_loading = snapshot.wrapped_loading;
+        this.wrapped_error = QString::from(snapshot.wrapped_error.as_str());
         this.jam_checked = snapshot.jam_checked;
         this.jam_busy = snapshot.jam_busy;
         this.jam_error = QString::from(snapshot.jam_error.as_str());
@@ -240,6 +282,7 @@ impl cxx_qt::Initialize for qobject::Social {
         this.friends = to_qlist(&snapshot.friends);
         this.chats = to_qlist(&snapshot.chats);
         this.messages = to_qlist(&snapshot.messages);
+        this.wrapped = to_qlist(&snapshot.wrapped);
         this.jam = snapshot.jam.as_ref().map(to_qmap).unwrap_or_default();
         this.in_jam = snapshot.jam.is_some();
         Self::copy_state(&mut this, &snapshot);

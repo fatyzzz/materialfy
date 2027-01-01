@@ -336,6 +336,37 @@ public final class MobileBridge
         }
     }
 
+    // Снимок уходит в галерею (MediaStore, без разрешений с Android 10): своего FileProvider у приложения нет
+    public static void shareImage(Context context, String path)
+    {
+        android.content.ContentValues about = new android.content.ContentValues();
+        about.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, new java.io.File(path).getName());
+        about.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+        if (android.os.Build.VERSION.SDK_INT >= 29)
+            about.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Materialfy");
+        android.net.Uri image = null;
+        try {
+            image = context.getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, about);
+            if (image == null)
+                return;
+            byte[] part = new byte[1 << 16];
+            try (java.io.InputStream from = new java.io.FileInputStream(path);
+                 java.io.OutputStream to = context.getContentResolver().openOutputStream(image)) {
+                for (int read = from.read(part); read > 0; read = from.read(part))
+                    to.write(part, 0, read);
+            }
+            Intent send = new Intent(Intent.ACTION_SEND)
+                              .setType("image/png")
+                              .putExtra(Intent.EXTRA_STREAM, image)
+                              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (java.io.IOException | RuntimeException e) {
+            android.util.Log.w("materialfy", "share image: " + e);
+            if (image != null)
+                context.getContentResolver().delete(image, null, null);
+        }
+    }
+
     public static void haptic(Context context)
     {
         Activity a = activityOf(context);

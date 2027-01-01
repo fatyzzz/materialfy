@@ -13,13 +13,13 @@
 //!
 //! * Friend activity, the phone app's service — `POST listening-activity/v1/feed` (protobuf): people the buddylist
 //!   leaves out show up only there (checked live 2026-12: 2 friends against an empty buddylist). Both are merged.
-//! * Messages — data::chat.
+//! * Messages and Wrapped — data::chat, data::wrapped.
 //!
 //! Checked live (2026-10, Premium): buddylist answers `{"friends":[…]}`; a Jam was started, read, joined by its
 //! token, shared (201 with shareable_url), left and ended, and pushes NEW_SESSION / SESSION_DELETED came.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -32,7 +32,8 @@ use tokio::sync::{broadcast, watch};
 
 use crate::auth::{AuthEvent, AuthService};
 use crate::data::chat::{Chat, ChatMessage};
-use crate::data::{chat, home_feed, persisted, route, wire};
+use crate::data::wrapped::WrappedPage;
+use crate::data::{chat, home_feed, persisted, route, wire, wrapped};
 use crate::lock;
 
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -114,6 +115,10 @@ pub struct SocialSnapshot {
     /// a chat is being read or a message is on its way
     pub chat_busy: bool,
     pub chat_error: String,
+    pub wrapped: Arc<Vec<WrappedPage>>,
+    pub wrapped_loaded: bool,
+    pub wrapped_loading: bool,
+    pub wrapped_error: String,
     pub jam: Option<Jam>,
     /// the current Jam was checked at least once
     pub jam_checked: bool,
@@ -140,6 +145,8 @@ pub struct SocialService {
     snapshot: watch::Sender<SocialSnapshot>,
     state: Mutex<State>,
     push_tries: AtomicU32,
+    /// the Wrapped piece asked for last ("" — silence)
+    preview: Mutex<String>,
     me: Weak<SocialService>,
 }
 
@@ -152,6 +159,7 @@ impl SocialService {
             snapshot: watch::channel(SocialSnapshot::default()).0,
             state: Mutex::new(State::default()),
             push_tries: AtomicU32::new(0),
+            preview: Mutex::default(),
             me: me.clone(),
         });
         rt.spawn(listen(Arc::downgrade(&service)));
@@ -267,6 +275,89 @@ impl SocialService {
                     Err(error) => s.chat_error = error,
                 }
                 before != (false, s.messages.clone(), s.chat_error.clone())
+            });
+        });
+    }
+
+    /// The piece behind a Wrapped story, in a loop; "" stops it, and so does asking for another one.
+    pub fn play_preview(&self, url: &str) {
+        *self.preview.lock().unwrap_or_else(PoisonError::into_inner) = url.to_owned();
+        if url.is_empty() {
+            return sf_player::preview::stop();
+        }
+        let url = url.to_owned();
+        self.spawn(|me| async move {
+            let asked = |me: &Self| *me.preview.lock().unwrap_or_else(PoisonError::into_inner) == url;
+            let piece = async {
+                let client = me.auth.api().http().client()?;
+                let response = client.get(&url).timeout(TIMEOUT).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
+                Ok::<_, String>(response.bytes().await.map_err(|e| e.without_url().to_string())?.to_vec())
+            };
+            let result = match piece.await {
+                // another story came up meanwhile
+                Ok(_) if !asked(&me) => return,
+                Ok(piece) => {
+                    let volume = me.player.snapshot().volume as f32;
+                    tokio::task::spawn_blocking(move || sf_player::preview::play(piece, volume)).await.unwrap_or_else(|e| Err(e.to_string()))
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                log::warn!("wrapped preview: {error}");
+            }
+            if !asked(&me) && me.preview.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
+                sf_player::preview::stop();
+            }
+        });
+    }
+
+    /// Spotify Wrapped, once per run.
+    pub fn load_wrapped(&self) {
+        let asked = self.snapshot.send_if_modified(|s| {
+            let ask = !s.wrapped_loaded && !s.wrapped_loading;
+            if ask {
+                (s.wrapped_loading, s.wrapped_error) = (true, String::new());
+            }
+            ask
+        });
+        if !asked {
+            return;
+        }
+        self.spawn(|me| async move {
+            let (result, counter) = match me.wait_session().await {
+                Some(session) => tokio::join!(
+                    me.post(&session, wrapped::PATH, wrapped::request()),
+                    async { me.post(&session, wrapped::COUNTER_PATH, Vec::new()).await.ok() }
+                ),
+                None => (Err(not_ready()), None),
+            };
+            let mut pages = result.and_then(|body| wrapped::parse(&body).ok_or_else(|| mf_i18n::t("Couldn't load your Wrapped")));
+            if let Ok(pages) = &mut pages {
+                wrapped::with_counter(pages, counter.as_deref());
+            }
+            me.snapshot.send_modify(|s| {
+                s.wrapped_loading = false;
+                match pages {
+                    Ok(pages) => (s.wrapped, s.wrapped_loaded) = (Arc::new(pages), true),
+                    Err(error) => s.wrapped_error = error,
+                }
+            });
+        });
+    }
+
+    /// The number of people who opened their Wrapped moves on: ask again.
+    pub fn refresh_wrapped_counter(&self) {
+        self.spawn(|me| async move {
+            let Some(session) = me.session() else { return };
+            let Ok(body) = me.post(&session, wrapped::COUNTER_PATH, Vec::new()).await else { return };
+            me.snapshot.send_if_modified(|s| {
+                let mut pages = (*s.wrapped).clone();
+                wrapped::with_counter(&mut pages, Some(&body));
+                let changed = pages != *s.wrapped;
+                if changed {
+                    s.wrapped = Arc::new(pages);
+                }
+                changed
             });
         });
     }

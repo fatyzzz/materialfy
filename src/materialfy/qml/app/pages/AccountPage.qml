@@ -494,6 +494,11 @@ Page {
                     }
                 }
 
+                WrappedCard {
+                    Layout.fillWidth: true
+                    narrow: acc.narrow
+                }
+
                 ListeningStats {
                     Layout.fillWidth: true
                     narrow: acc.narrow

@@ -51,3 +51,5 @@ pub mod stats;
 pub mod text;
 /// protobuf по номерам полей, без .proto
 pub mod wire;
+/// итоги года Spotify
+pub mod wrapped;

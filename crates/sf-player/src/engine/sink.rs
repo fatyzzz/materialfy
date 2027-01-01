@@ -1301,6 +1301,26 @@ fn output_options(preferred: Option<&str>, buffer_ms: u32) -> OutputOptions {
     }
 }
 
+/// Keeps a preview's device open; dropping it stops the sound.
+pub struct PreviewOutput {
+    _device: fastframe_audio::Output<MixerRender>,
+}
+
+/// The default device with a mixer of its own at full volume (preview.rs).
+pub fn open_preview() -> Result<(PreviewOutput, rodio::mixer::Mixer), String> {
+    let made = MixerSlot::default();
+    let render = MixerRender {
+        volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        ramp: VolumeRamp::default(),
+        source: None,
+        format: (0, 0),
+        made: Arc::clone(&made),
+    };
+    let device = fastframe_audio::Output::open(output_options(None, *BUFFER_MS_RANGE.start()), render).map_err(|error| error.to_string())?;
+    let mixer = made.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(NO_DEVICE)?.0;
+    Ok((PreviewOutput { _device: device }, mixer))
+}
+
 fn open_output(
     preferred: Option<&str>,
     buffer_ms: u32,

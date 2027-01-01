@@ -485,6 +485,21 @@ MobileShell::haptic()
 }
 
 void
+MobileShell::shareImage(const QString& path)
+{
+#if defined(Q_OS_ANDROID)
+  QNativeInterface::QAndroidApplication::runOnAndroidMainThread([path] {
+    QJniObject::callStaticMethod<void>(
+      BRIDGE, "shareImage", "(Landroid/content/Context;Ljava/lang/String;)V", context_object().object(), jstr(path).object());
+    QJniEnvironment env;
+    env.checkAndClearExceptions();
+  });
+#else
+  Q_UNUSED(path)
+#endif
+}
+
+void
 MobileShell::shareLog()
 {
 #if defined(Q_OS_ANDROID)

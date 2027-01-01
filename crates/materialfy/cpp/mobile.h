@@ -81,6 +81,8 @@ public:
   Q_INVOKABLE void openBackgroundSetting(const QString& what);
   // Короткий тактильный отклик (долгое нажатие, переключатели)
   Q_INVOKABLE void haptic();
+  /// Картинка из кэша — в галерею и в системное окно «Поделиться»
+  Q_INVOKABLE void shareImage(const QString& path);
   // Конец журнала приложения (MATERIALFY_LOG_FILE) — в системное окно «Поделиться» (Telegram, почта, буфер)
   Q_INVOKABLE void shareLog();
 
