@@ -86,5 +86,11 @@
   "Canvas opacity": "Непрозрачность Canvas",
   "Canvas in the island": "Canvas в островке",
   "Play the track's looping video behind the island": "Зацикленное видео трека за островком",
-  "Lower it to read lyrics and the queue over the video": "Уменьшите, чтобы читать текст и очередь поверх видео"
+  "Lower it to read lyrics and the queue over the video": "Уменьшите, чтобы читать текст и очередь поверх видео",
+  "Sleep timer": "Таймер сна",
+  "Sleep timer · end of track": "Таймер сна · конец трека",
+  "Sleep timer · {0} min": "Таймер сна · {0} мин",
+  "{0} minute|{0} minutes": "{0} минута|{0} минуты|{0} минут",
+  "End of track": "Конец трека",
+  "Turn off timer": "Выключить таймер"
 }

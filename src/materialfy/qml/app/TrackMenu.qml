@@ -92,6 +92,35 @@ Item {
         return items
     }
 
+    function _sleepItems() {
+        const timer = _win ? _win.sleepTimer : null
+        if (!timer)
+            return []
+        const out = [5, 15, 30, 45, 60].map(m => ({ id: "sleep:" + m, text: I18n.n(m, "{0} minute", "{0} minutes"), icon: "timer" }))
+        out.push({ id: "sleep:track", text: I18n.t("End of track"), icon: "music_note", checked: timer.endOfTrack })
+        if (timer.active)
+            out.push({ separator: true }, { id: "sleep:off", text: I18n.t("Turn off timer"), icon: "close" })
+        return out
+    }
+    function _sleepTitle() {
+        const timer = _win ? _win.sleepTimer : null
+        if (!timer || !timer.active)
+            return I18n.t("Sleep timer")
+        return timer.endOfTrack ? I18n.t("Sleep timer · end of track") : I18n.t("Sleep timer · {0} min", timer.minutesLeft())
+    }
+    function _sleepAction(id) {
+        const timer = _win ? _win.sleepTimer : null
+        if (!timer)
+            return
+        const arg = id.slice("sleep:".length)
+        if (arg === "off")
+            timer.cancel()
+        else if (arg === "track")
+            timer.stopAfterTrack()
+        else
+            timer.start(Number(arg))
+    }
+
     function _miniAction(id) {
         if (id === "mini:shuffle")
             Player.shuffle = !Player.shuffle
@@ -122,6 +151,9 @@ Item {
                          checked: Player.repeat !== "off" })
         if (_isCurrent && Player.source === "radio")
             items.push({ id: "dislike", text: I18n.t("Don't recommend"), icon: "thumb_down" })
+        if (_isCurrent)
+            items.push({ id: "sleep", text: _sleepTitle(), icon: "bedtime", checked: _win && _win.sleepTimer && _win.sleepTimer.active,
+                         submenu: _sleepItems() })
         items.push({ separator: true })
         if (_episode)
             items.push({ id: "goto:show", text: I18n.t("Go to podcast"), icon: "podcasts", enabled: (track.showId ?? "") !== "" })
@@ -169,6 +201,9 @@ Item {
                          checked: Player.repeat !== "off" })
         if (_isCurrent && Player.source === "radio")
             items.push({ id: "dislike", text: I18n.t("Don't recommend"), icon: "thumb_down" })
+        if (_isCurrent)
+            items.push({ id: "sleep", text: _sleepTitle(), icon: "bedtime", checked: _win && _win.sleepTimer && _win.sleepTimer.active,
+                         submenu: _sleepItems() })
         items.push(
             { id: "queue", text: I18n.t("Open queue"), icon: "queue_music" },
             { separator: true }
@@ -210,6 +245,8 @@ Item {
         onTriggered: (id, item) => {
             if (id.startsWith("mini:"))
                 root._miniAction(id)
+            else if (id.startsWith("sleep:"))
+                root._sleepAction(id)
             else if (id === "info")
                 infoDialog.open(root.track)
             else

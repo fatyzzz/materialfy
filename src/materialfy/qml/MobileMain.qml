@@ -28,6 +28,8 @@ Window {
     readonly property bool canPin: false
     property bool softwareRendering: false
     readonly property bool mobile: true
+    // таймер сна (меню трека)
+    readonly property SleepTimer sleepTimer: SleepTimer {}
 
     // Разделы нижней навигации; остальные страницы открываются поверх раздела (стек Router)
     readonly property var sections: [

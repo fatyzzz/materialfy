@@ -38,6 +38,8 @@ Window {
     title: Player.hasTrack ? Player.title + " — " + Player.artist + " · Materialfy" : "Materialfy"
     // «Поверх всех окон» (кнопка мини-плеера, меню трека); не запоминается между запусками
     property bool pinnedOnTop: false
+    // таймер сна (меню трека)
+    readonly property SleepTimer sleepTimer: SleepTimer {}
     // закрепление — свойство мини-режима: окно, развёрнутое обратно, поверх всех не висит
     onLayoutModeChanged: if (layoutMode !== "mini") pinnedOnTop = false
     // Кадры рисует процессор (программный рендер) — ставит mf_shell.cpp, watch_software_rendering

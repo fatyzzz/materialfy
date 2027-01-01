@@ -86,5 +86,11 @@
   "Canvas opacity": "Opacidade do Canvas",
   "Canvas in the island": "Canvas na ilha",
   "Play the track's looping video behind the island": "Toca o vídeo em loop da faixa atrás da ilha",
-  "Lower it to read lyrics and the queue over the video": "Diminua para ler a letra e a fila por cima do vídeo"
+  "Lower it to read lyrics and the queue over the video": "Diminua para ler a letra e a fila por cima do vídeo",
+  "Sleep timer": "Timer de sono",
+  "Sleep timer · end of track": "Timer de sono · fim da faixa",
+  "Sleep timer · {0} min": "Timer de sono · {0} min",
+  "{0} minute|{0} minutes": "{0} minuto|{0} minutos",
+  "End of track": "Fim da faixa",
+  "Turn off timer": "Desligar o timer"
 }
