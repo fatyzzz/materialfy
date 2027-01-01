@@ -29,5 +29,18 @@
   "Couldn't check for a Jam": "Не удалось проверить, есть ли Jam",
   "Couldn't load friend activity": "Не удалось загрузить активность друзей",
   "Couldn't reach Spotify": "Не удалось связаться со Spotify",
-  "Friends and Jams need Spotify playback to be signed in on this computer": "Для друзей и Jam нужно войти в воспроизведение Spotify на этом компьютере"
+  "Friends and Jams need Spotify playback to be signed in on this computer": "Для друзей и Jam нужно войти в воспроизведение Spotify на этом компьютере",
+  "Messages": "Сообщения",
+  "Message": "Сообщение",
+  "Shared from Spotify": "Поделились из Spotify",
+  "Invited to a Jam": "Приглашение в Jam",
+  "Sticker": "Стикер",
+  "Taste match": "Совпадение вкусов",
+  "You: {0}": "Вы: {0}",
+  "No messages yet. Start a chat in the Spotify app on your phone": "Сообщений пока нет. Начните чат в приложении Spotify на телефоне",
+  "Send the song that is playing": "Отправить играющую песню",
+  "Send": "Отправить",
+  "Couldn't send the message": "Не удалось отправить сообщение",
+  "Couldn't load the messages": "Не удалось загрузить сообщения",
+  "Back": "Назад"
 }

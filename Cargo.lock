@@ -4307,6 +4307,7 @@ dependencies = [
  "mf-local",
  "mf-lyrics",
  "mf-platform",
+ "protobuf",
  "rand 0.9.5",
  "reqwest",
  "serde",
