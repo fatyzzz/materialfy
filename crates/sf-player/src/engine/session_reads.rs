@@ -376,7 +376,7 @@ pub(crate) fn playlist_images(attributes: &PlaylistAttributes) -> Vec<Image> {
 
 /// A picture reference as the list gives it: a web address, or an image
 /// URI naming a file on Spotify's image host.
-fn image_url(reference: &str) -> Option<String> {
+pub fn image_url(reference: &str) -> Option<String> {
     if reference.starts_with("https://") || reference.starts_with("http://") {
         return Some(reference.to_string());
     }

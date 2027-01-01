@@ -28,7 +28,7 @@ pub fn canonical_context_uri(uri: &str) -> String {
 }
 
 /// The canonical `spotify:<kind>:<id>` behind `text`, or `None` when it is
-/// not a link to a track, album, artist, playlist, show, episode, or search.
+/// not a link to a track, album, artist, playlist, show, episode, user, or search.
 ///
 /// Accepted: `spotify:track:ID`, the old `spotify:user:NAME:playlist:ID`,
 /// `spotify://track/ID`, and `https://open.spotify.com/track/ID` with or
@@ -73,6 +73,12 @@ pub fn parse(text: &str) -> Option<String> {
         .is_some_and(|first| first.starts_with("intl-"))
     {
         segments.remove(0);
+    }
+    // A profile link ends at the name: what follows is a list of that user's.
+    if let [kind, name] = segments.as_slice()
+        && kind.eq_ignore_ascii_case("user")
+    {
+        return is_user_name(name).then(|| format!("spotify:user:{name}"));
     }
     let [kind, id, ..] = segments.as_slice() else {
         return None;
@@ -146,6 +152,18 @@ fn is_web_host(host: &str) -> bool {
     )
 }
 
+/// The user id behind `spotify:user:NAME`; old names can be percent-encoded.
+pub fn user_id(uri: &str) -> Option<String> {
+    let name = uri.strip_prefix("spotify:user:").filter(|name| is_user_name(name))?;
+    let id = percent_encoding::percent_decode_str(name).decode_utf8().ok()?;
+    Some(id.into_owned())
+}
+
+/// Old accounts chose their names, so these are wider than base62 ids.
+fn is_user_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-%".contains(&byte))
+}
+
 /// Spotify ids are base62; anything else on a link is not one, whatever
 /// hands it over.
 fn is_id(id: &str) -> bool {
@@ -215,6 +233,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_profile_link_gives_the_user() {
+        // #given / #when / #then
+        for (link, uri, id) in [
+            ("spotify:user:carmine", "spotify:user:carmine", "carmine"),
+            ("https://open.spotify.com/user/a.b-c_d?si=1", "spotify:user:a.b-c_d", "a.b-c_d"),
+            ("https://open.spotify.com/intl-it/user/j%C3%B6rg", "spotify:user:j%C3%B6rg", "jörg"),
+        ] {
+            assert_eq!(parse(link).as_deref(), Some(uri), "{link}");
+            assert_eq!(user_id(uri).as_deref(), Some(id), "{link}");
+        }
+        assert_eq!(user_id("spotify:playlist:carmine"), None);
+    }
+
     /// What is not a page here, or not Spotify's at all, is refused rather
     /// than guessed at.
     #[test]
@@ -225,7 +257,9 @@ mod tests {
             "spotify:",
             "spotify:track",
             "spotify:track:",
-            "spotify:user:carmine",
+            "spotify:user:",
+            "spotify:user:a/b",
+            "spotify:user:carmine:collection",
             "spotify:search:bad%0Aquery",
             "spotify:station:track:4uLU6hMCjMI75M1A2tKUQC",
             "spotify:local:Artist:Album:Song:180",
@@ -233,7 +267,6 @@ mod tests {
             "spotify:track:a b",
             "https://example.com/track/4uLU6hMCjMI75M1A2tKUQC",
             "https://open.spotify.com/",
-            "https://open.spotify.com/user/carmine",
             "https://open.spotify.com/intl-it/",
             "file:///etc/passwd",
             "4uLU6hMCjMI75M1A2tKUQC",

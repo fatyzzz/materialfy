@@ -174,8 +174,10 @@ Rectangle {
                     name: modelData.name ?? ""
                     source: modelData.avatar ?? ""
                 }
-                Label {
+                LinkLabel {
                     Layout.fillWidth: true
+                    linkEnabled: (modelData.username ?? "") !== ""
+                    onClicked: Catalog.openUser(modelData.username)
                     text: modelData.isYou ? I18n.t("{0} (you)", modelData.name ?? "") : (modelData.name ?? "")
                     type: "bodyMedium"
                 }

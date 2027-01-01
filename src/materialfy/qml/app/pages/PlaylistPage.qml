@@ -31,6 +31,8 @@ TrackListPage {
     readonly property string myId: Auth.account ? (Auth.account.id ?? "") : ""
     readonly property bool canEdit: _rev >= 0 && playlistId !== "" && Library.canEdit(playlistId)
     readonly property bool own: (info.ownerId ?? "") !== "" && info.ownerId === myId
+    // профиль владельца — ради аватара: в самом плейлисте его нет
+    readonly property QtObject ownerProfile: own || (info.ownerId ?? "") === "" ? null : Catalog.user(info.ownerId)
     readonly property bool collaborative: info.collaborative === true
     readonly property bool blend: info.blend === true
     readonly property string uri: (info.uri ?? "") !== "" ? info.uri : (playlistId !== "" ? "spotify:playlist:" + playlistId : "")
@@ -176,10 +178,12 @@ TrackListPage {
             visible: (page.info.owner ?? "") !== ""
             spacing: 8
             height: 28
-            Avatar { size: 24; name: page.info.owner ?? ""; source: page.own ? (Auth.account.avatar ?? "") : "" }
-            Label {
+            Avatar { size: 24; name: page.info.owner ?? ""; source: page.own ? (Auth.account.avatar ?? "") : (page.ownerProfile?.info.avatar ?? "") }
+            LinkLabel {
                 text: (page.info.owner ?? "") + (page.own ? I18n.t(" (you)") : "")
                 type: "titleSmall"
+                linkEnabled: (page.info.ownerId ?? "") !== ""
+                onClicked: Catalog.openUser(page.info.ownerId)
             }
         }
         Label {
