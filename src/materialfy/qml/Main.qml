@@ -331,6 +331,7 @@ Window {
                             episode: Qt.resolvedUrl("app/pages/EpisodePage.qml"),
                             radio: Qt.resolvedUrl("app/pages/RadioPage.qml"),
                             releases: Qt.resolvedUrl("app/pages/ReleasesPage.qml"),
+                            smart: Qt.resolvedUrl("app/pages/SmartPage.qml"),
                             recents: Qt.resolvedUrl("app/pages/RecentsPage.qml"),
                             settings: Qt.resolvedUrl("app/pages/SettingsPage.qml"),
                             account: Qt.resolvedUrl("app/pages/AccountPage.qml"),

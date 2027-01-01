@@ -22,6 +22,7 @@
 #include "materialfy/src/bridges/radio.cxxqt.h"
 #include "materialfy/src/bridges/releases.cxxqt.h"
 #include "materialfy/src/bridges/settings.cxxqt.h"
+#include "materialfy/src/bridges/smart.cxxqt.h"
 #include "materialfy/src/bridges/social.cxxqt.h"
 #include "materialfy/src/bridges/theme.cxxqt.h"
 #include "materialfy/src/bridges/translations.cxxqt.h"
@@ -58,6 +59,7 @@ register_qml_types()
   singleton<Library>("Library");
   singleton<Player>("Player");
   singleton<LocalMusic>("LocalMusic");
+  singleton<SmartPlaylists>("SmartPlaylists");
   singleton<Devices>("Devices");
   singleton<Radio>("Radio");
   singleton<Home>("Home");
