@@ -172,7 +172,7 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             icon: "play_arrow"
             style: "tonal"
-            visible: hit.containsMouse || hovered
+            visible: Theme.mobile || hit.containsMouse || hovered   // наведения на телефоне нет
             enabled: root.hasTrack || (root.friend.contextUri ?? "") !== ""
             onClicked: root.play()
         }
