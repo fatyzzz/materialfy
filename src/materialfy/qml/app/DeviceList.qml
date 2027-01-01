@@ -4,12 +4,14 @@ import Md3
 import Materialfy.Core
 
 // Список устройств Spotify Connect: «Слушать на» + обновить, текущее устройство с громкостью,
-// «Другие устройства», подпись про Cast. Общий для вкладки правой панели (DevicePanel) и листа снизу
-// в узком окне (DeviceSheet). Список запрашивают они сами при открытии; здесь — кнопка «обновить».
+// «Другие устройства», Jam. Общий для вкладки правой панели (DevicePanel) и листа снизу
+// в узком окне (DeviceSheet). Список запрашивают они сами при открытии; здесь — кнопка «обновить»
+// и, пока список на экране (live), тихий повторный поиск: включённая колонка появляется сама.
 ColumnLayout {
     id: content
 
     property bool touch: false          // лист: действия видны кнопками, наведения нет
+    property bool live: false           // список на экране
     signal closeRequested()
 
     readonly property bool signedIn: Auth.state === "signedIn"
@@ -46,6 +48,16 @@ ColumnLayout {
     }
 
     spacing: 0
+
+    onLiveChanged: if (live && !Theme.mobile) Settings.refreshAudioDevices()
+    Component.onCompleted: if (live && !Theme.mobile) Settings.refreshAudioDevices()
+
+    Timer {
+        interval: 10000
+        repeat: true
+        running: content.live && content.signedIn && Qt.application.state === Qt.ApplicationActive
+        onTriggered: Devices.rescan()
+    }
 
     // Шапка
     RowLayout {
@@ -92,6 +104,13 @@ ColumnLayout {
         Layout.topMargin: 2
         Layout.bottomMargin: 6
         device: content.active
+    }
+
+    // Куда идёт звук этого компьютера — рядом с ним, а не только в настройках
+    OutputField {
+        visible: content.hereActive && !Theme.mobile && (Settings.audioDevices ?? []).length > 0
+        Layout.fillWidth: true
+        Layout.bottomMargin: 6
     }
 
     // Нигде не играет и выбрать не из чего (пока идёт запрос — «Ищем устройства…»)
@@ -187,7 +206,7 @@ ColumnLayout {
             touch: content.touch
             disabled: content.free
             busy: content.movingTo !== "" && content.movingTo === dev.id
-            onActivated: dev.source === "zeroconf" ? Devices.activateReceiver(dev.name) : Devices.transfer(dev.id)
+            onActivated: dev.source === "zeroconf" ? Devices.activateReceiver(dev.id) : Devices.transfer(dev.id)
         }
     }
 
@@ -204,24 +223,71 @@ ColumnLayout {
         elide: Text.ElideNone
     }
 
-    // Подпись про Google Cast
     Rectangle {
+        visible: jamRow.visible
         Layout.fillWidth: true
         Layout.topMargin: 6
+        Layout.bottomMargin: 6
         implicitHeight: 1
         color: Theme.outlineVariant
     }
+    // Jam: карточка с участниками живёт во вкладке «Друзья», которой у листа нет
+    Item {
+        id: jamRow
+        visible: !content.touch && content.signedIn && !content.free
+        Layout.fillWidth: true
+        implicitHeight: 56
+        opacity: enabled ? 1 : Theme.stateLayer.disabledContent
+        enabled: Social.jamBusy !== true
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 12
+            Rectangle {
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                radius: 20
+                color: Social.inJam ? Theme.primary : Theme.surfaceContainerHighest
+                Icon { anchors.centerIn: parent; name: "groups"; size: 22; color: Social.inJam ? Theme.fgPrimary : Theme.fgSurfaceVariant }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                Label { Layout.fillWidth: true; text: Social.inJam ? I18n.t("Jam") : I18n.t("Start a Jam"); type: "titleSmall" }
+                Label {
+                    Layout.fillWidth: true
+                    text: Social.inJam ? I18n.t("See who's listening") : I18n.t("Start a Jam to listen together")
+                    type: "bodySmall"
+                    color: Theme.fgSurfaceVariant
+                }
+            }
+        }
+        StateLayer {
+            anchors.fill: parent
+            z: -1
+            radius: Theme.shape.medium
+            onClicked: {
+                if (Social.inJam !== true)
+                    Social.startJam()
+                Settings.rightPanelTab = "friends"
+            }
+        }
+    }
+
+    // Почему устройства может не быть в списке
     RowLayout {
+        visible: content.signedIn && !content.free
         Layout.fillWidth: true
         Layout.leftMargin: 12
         Layout.rightMargin: 12
         Layout.topMargin: 8
         Layout.bottomMargin: 6
         spacing: 8
-        Icon { Layout.alignment: Qt.AlignTop; name: "info"; size: 16; color: Theme.fgSurfaceVariant }
+        Icon { Layout.alignment: Qt.AlignTop; name: "wifi"; size: 16; color: Theme.fgSurfaceVariant }
         Label {
             Layout.fillWidth: true
-            text: I18n.t("Google Cast speakers only appear here once the Spotify app has already turned them on")
+            text: I18n.t("Don't see a device? Turn it on and connect it to the same Wi-Fi network as this one")
             type: "bodySmall"
             color: Theme.fgSurfaceVariant
             wrapMode: Text.WordWrap

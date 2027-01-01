@@ -11,7 +11,6 @@
 //! The transferred librespot credential is encrypted to the receiver's key,
 //! never written, and never logged.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use aes::cipher::{BlockEncrypt, KeyInit, KeyIvInit, StreamCipher};
@@ -44,6 +43,10 @@ pub struct Receiver {
     pub port: u16,
     /// Path its HTTP interface answers on, from the `CPath` TXT record.
     pub path: String,
+    /// Device kind in lowercase ("speaker", "tv", …); empty until `getInfo` answers.
+    pub kind: String,
+    /// A Google Cast device, started over Cast v2 (`super::cast`) instead of ZeroConf.
+    pub cast: bool,
 }
 
 impl Receiver {
@@ -119,59 +122,91 @@ impl Credentials {
     }
 }
 
-/// Browses the network for receivers. Blocking, bounded by `timeout`.
-pub fn discover(timeout: Duration) -> Result<Vec<Receiver>> {
+/// Bounds what unauthenticated LAN advertisements can make us probe or keep.
+const MAX_RECEIVERS: usize = 64;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Browses the network for Connect receivers and Cast devices and hands each
+/// one to `found` as soon as it is usable. Blocking: `timeout` for the browse,
+/// plus the probes still running at its end.
+///
+/// Probes only read device information; credentials are sent on selection.
+pub fn discover(timeout: Duration, found: impl Fn(Receiver) + Sync) -> Result<()> {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
 
+    let http = reqwest::blocking::Client::builder().no_proxy().build()?;
     let daemon = ServiceDaemon::new().context("cannot browse the local network")?;
-    let events = daemon
+    let connect = daemon
         .browse(SERVICE)
         .context("cannot browse for Spotify receivers")?;
+    // Connect discovery must not depend on Cast discovery starting.
+    let cast = daemon
+        .browse(super::cast::SERVICE)
+        .inspect_err(|error| log::warn!("cannot browse for Cast devices: {error}"))
+        .ok();
     let deadline = std::time::Instant::now() + timeout;
-    let mut found: HashMap<String, Receiver> = HashMap::new();
-
-    while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-        match events.recv_timeout(remaining) {
-            Ok(ServiceEvent::ServiceResolved(service)) => {
-                // Prefer IPv4: link-local IPv6 needs a scope id to dial.
-                let mut addresses: Vec<std::net::IpAddr> = service
-                    .get_addresses()
-                    .iter()
-                    .map(|scoped| scoped.to_ip_addr())
-                    .collect();
-                addresses.sort_by_key(|address| address.is_ipv6());
-                let Some(address) = addresses.into_iter().find(|address| match address {
-                    std::net::IpAddr::V6(address) => !address.is_unicast_link_local(),
-                    std::net::IpAddr::V4(_) => true,
-                }) else {
-                    continue;
-                };
-                let path = service
-                    .get_property_val_str("CPath")
-                    .filter(|path| !path.is_empty())
-                    .unwrap_or("/")
-                    .to_string();
-                let name =
-                    unescape_instance(service.get_fullname().split('.').next().unwrap_or_default());
-                found.insert(
-                    service.get_fullname().to_string(),
-                    Receiver {
-                        name,
-                        device_id: None,
-                        address,
-                        port: service.get_port(),
-                        path,
-                    },
-                );
+    let resolved = |events: &mdns_sd::Receiver<ServiceEvent>, handle: &mut dyn FnMut(Receiver)| {
+        let mut seen: Vec<Receiver> = Vec::new();
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let service = match events.recv_timeout(remaining) {
+                Ok(ServiceEvent::ServiceResolved(service)) => service,
+                Ok(_) => continue,
+                Err(_) => break,
+            };
+            let Some(receiver) = advertised(&service) else { continue };
+            if seen.len() < MAX_RECEIVERS && !seen.contains(&receiver) {
+                seen.push(receiver.clone());
+                handle(receiver);
             }
-            Ok(_) => {}
-            Err(_) => break,
         }
-    }
+    };
+    std::thread::scope(|scope| {
+        if let Some(cast) = &cast {
+            // Cast devices answer no HTTP probe: asking one about itself
+            // means launching Spotify on it, which waits until it is picked.
+            scope.spawn(|| resolved(cast, &mut |receiver| found(receiver)));
+        }
+        resolved(&connect, &mut |receiver| {
+            let (http, found) = (&http, &found);
+            scope.spawn(move || {
+                if let Some(receiver) = resolve(http, receiver) {
+                    found(receiver);
+                }
+            });
+        });
+    });
     let _ = daemon.shutdown();
-    let mut receivers: Vec<Receiver> = found.into_values().collect();
-    receivers.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(receivers)
+    Ok(())
+}
+
+/// The receiver a resolved mDNS service describes; None if it cannot be dialled.
+fn advertised(service: &mdns_sd::ResolvedService) -> Option<Receiver> {
+    // Prefer IPv4: link-local IPv6 needs a scope id to dial.
+    let mut addresses: Vec<std::net::IpAddr> = service
+        .get_addresses()
+        .iter()
+        .map(|scoped| scoped.to_ip_addr())
+        .collect();
+    addresses.sort_by_key(|address| address.is_ipv6());
+    let address = addresses.into_iter().find(|address| match address {
+        std::net::IpAddr::V6(address) => !address.is_unicast_link_local(),
+        std::net::IpAddr::V4(_) => true,
+    })?;
+    let cast = service.get_fullname().ends_with(super::cast::SERVICE);
+    let (name, device_id, kind) = if cast {
+        // Cast instance names are opaque ids; `fn` is the name.
+        let name = service.get_property_val_str("fn").filter(|name| !name.is_empty())?;
+        (name.to_owned(), Some(super::cast::device_id(name)), "castaudio".to_owned())
+    } else {
+        let instance = service.get_fullname().split('.').next();
+        (unescape_instance(instance.unwrap_or_default()), None, String::new())
+    };
+    let path = service
+        .get_property_val_str("CPath")
+        .filter(|path| !path.is_empty())
+        .unwrap_or("/")
+        .to_string();
+    Some(Receiver { name, device_id, address, port: service.get_port(), path, kind, cast })
 }
 
 /// Asks a receiver to describe itself.
@@ -195,53 +230,18 @@ fn get_info_with_timeout(
     response.json().context("receiver sent an unreadable reply")
 }
 
-/// Resolve advertisements before offering them as playback targets. This
-/// only reads device information; account credentials are sent on selection.
-/// Four probes run at a time, with two seconds per probe and six overall.
-pub fn resolve_receivers(receivers: Vec<Receiver>) -> Result<Vec<Receiver>> {
-    let http = reqwest::blocking::Client::builder().no_proxy().build()?;
-    let pending = std::sync::Mutex::new(receivers.into_iter());
-    let found = std::sync::Mutex::new(HashMap::new());
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Some(remaining) =
-                    deadline.checked_duration_since(std::time::Instant::now())
-                {
-                    let Some(mut receiver) =
-                        pending.lock().unwrap_or_else(|p| p.into_inner()).next()
-                    else {
-                        break;
-                    };
-                    let Ok(info) = get_info_with_timeout(
-                        &http,
-                        &receiver,
-                        remaining.min(Duration::from_secs(2)),
-                    ) else {
-                        continue;
-                    };
-                    if info.device_id.trim().is_empty() || info.remote_name.trim().is_empty() {
-                        continue;
-                    }
-                    receiver.name = info.remote_name;
-                    receiver.device_id = Some(info.device_id.clone());
-                    found
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .entry(info.device_id)
-                        .or_insert(receiver);
-                }
-            });
-        }
-    });
-    let mut receivers: Vec<_> = found
-        .into_inner()
-        .unwrap_or_else(|p| p.into_inner())
-        .into_values()
-        .collect();
-    receivers.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(receivers)
+/// Asks an advertised receiver who it is; None if it does not answer usefully.
+fn resolve(http: &reqwest::blocking::Client, mut receiver: Receiver) -> Option<Receiver> {
+    let info = get_info_with_timeout(http, &receiver, PROBE_TIMEOUT)
+        .inspect_err(|error| log::debug!("receiver {} skipped: {error:#}", receiver.name))
+        .ok()?;
+    if info.device_id.trim().is_empty() || info.remote_name.trim().is_empty() {
+        return None;
+    }
+    receiver.kind = info.kind();
+    receiver.name = info.remote_name;
+    receiver.device_id = Some(info.device_id);
+    Some(receiver)
 }
 
 /// Hands an account to a receiver so it logs in and joins Spotify Connect.
@@ -490,6 +490,23 @@ mod tests {
     }
 
     #[test]
+    fn cast_advertisements_carry_their_friendly_name_and_connect_id() {
+        let service = |kind: &str, properties: &[(&str, &str)]| {
+            mdns_sd::ServiceInfo::new(kind, "opaque-id", "speaker.local.", "192.0.2.1", 8009, properties)
+                .unwrap()
+                .as_resolved_service()
+        };
+        let cast = advertised(&service(super::super::cast::SERVICE, &[("fn", "nest audio")])).unwrap();
+        assert!(cast.cast);
+        assert_eq!((cast.name.as_str(), cast.kind.as_str()), ("nest audio", "castaudio"));
+        assert_eq!(cast.device_id.as_deref(), Some("c3d119e4cb0ba20fb718aa0b99857bf8"));
+        assert!(advertised(&service(super::super::cast::SERVICE, &[])).is_none(), "no friendly name, no row");
+        let connect = advertised(&service(SERVICE, &[("CPath", "/zc")])).unwrap();
+        assert!(!connect.cast && connect.device_id.is_none());
+        assert_eq!(connect.path, "/zc");
+    }
+
+    #[test]
     fn receiver_urls_bracket_ipv6() {
         let receiver = Receiver {
             name: "House".into(),
@@ -497,6 +514,8 @@ mod tests {
             address: "192.168.8.166".parse().unwrap(),
             port: 5907,
             path: "/".into(),
+            kind: String::new(),
+            cast: false,
         };
         assert_eq!(
             receiver.url("?action=getInfo"),
@@ -583,7 +602,7 @@ mod tests {
                 let (status, body) = if line.contains("/dead?") {
                     ("503 Service Unavailable", "{}")
                 } else if line.contains("/other?") {
-                    ("200 OK", r#"{"deviceID":"two","remoteName":"Living Room"}"#)
+                    ("200 OK", r#"{"deviceID":"two","remoteName":"Living Room","deviceType":"TV"}"#)
                 } else {
                     ("200 OK", r#"{"deviceID":"one","remoteName":"Living Room"}"#)
                 };
@@ -596,14 +615,14 @@ mod tests {
             address: "127.0.0.1".parse().unwrap(),
             port,
             path: format!("/{path}"),
+            kind: String::new(),
+            cast: false,
         });
-        let resolved = resolve_receivers(receivers.into()).unwrap();
+        let http = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let resolved: Vec<_> = receivers.into_iter().filter_map(|receiver| resolve(&http, receiver)).collect();
         server.join().unwrap();
-        assert_eq!(
-            resolved.len(),
-            2,
-            "merge identities, not matching room names"
-        );
+        assert_eq!(resolved.len(), 3, "a dead advertisement is omitted");
+        assert!(resolved.iter().any(|receiver| receiver.kind == "tv"), "getInfo names the device kind");
         assert!(
             resolved
                 .iter()

@@ -41,6 +41,10 @@ aes.workspace = true
 ctr.workspace = true
 hmac.workspace = true
 pbkdf2.workspace = true
+md-5.workspace = true
+rustls.workspace = true
+rustls-webpki.workspace = true
+ring.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Threading", "Win32_Media_Audio"] }

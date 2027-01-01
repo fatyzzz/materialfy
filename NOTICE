@@ -14,7 +14,8 @@ the MIT License text are kept in LICENSES/MIT.txt; authorship and what came from
    https://github.com/crmne/spotifast
    Copyright (c) 2026 Carmine Paolino. MIT License.
    Taken from it: OAuth PKCE sign-in, Web API client, playback through librespot, Spotify Connect,
-   queue, library, radio (crates/sf-auth, crates/sf-api, crates/sf-player, crates/sf-services).
+   queue, library, radio (crates/sf-auth, crates/sf-api, crates/sf-player, crates/sf-services),
+   Google Cast speakers (crates/sf-player/src/engine/cast.rs, crates/sf-player/assets/cast).
 
 2. yamusic-md3 (yaskorinov) - interface
    https://github.com/yaskorinov/yamusic-md3

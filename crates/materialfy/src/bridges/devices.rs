@@ -40,9 +40,12 @@ pub mod qobject {
         #[qsignal]
         fn notice(self: Pin<&mut Devices>, text: QString);
 
-        /// Запросить список (при открытии меню и по кнопке обновления; периодического таймера нет).
+        /// Запросить список (при открытии меню и по кнопке обновления).
         #[qinvokable]
         fn refresh(self: &Devices);
+        /// Тихо повторить поиск приёмников в сети (таймер открытого меню).
+        #[qinvokable]
+        fn rescan(self: &Devices);
         /// Перенести воспроизведение на устройство (id этого ПК — сюда).
         #[qinvokable]
         fn transfer(self: &Devices, device_id: &QString);
@@ -53,10 +56,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setVolume"]
         fn set_volume(self: &Devices, device_id: &QString, percent: i32);
-        /// Подключить приёмник из локальной сети (source = "zeroconf") по имени.
+        /// Подключить приёмник из локальной сети (source = "zeroconf") по id строки.
         #[qinvokable]
         #[cxx_name = "activateReceiver"]
-        fn activate_receiver(self: &Devices, name: &QString);
+        fn activate_receiver(self: &Devices, device_id: &QString);
     }
 
     impl cxx_qt::Threading for Devices {}
@@ -110,8 +113,12 @@ impl qobject::Devices {
         ctx().services.devices.set_volume(device_id.to_string(), percent.clamp(0, 100) as u8);
     }
 
-    fn activate_receiver(&self, name: &QString) {
-        ctx().services.devices.activate_receiver(name.to_string());
+    fn rescan(&self) {
+        ctx().services.devices.rescan();
+    }
+
+    fn activate_receiver(&self, device_id: &QString) {
+        ctx().services.devices.activate_receiver(device_id.to_string());
     }
 
     fn apply(mut self: Pin<&mut Self>, next: DevicesSnapshot) {
