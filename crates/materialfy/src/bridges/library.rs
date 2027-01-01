@@ -118,7 +118,7 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "listeningStats"]
         fn listening_stats(self: &Library, days: i32) -> QMap_QString_QVariant;
-        /// топ аккаунта за период ("SHORT_TERM" | "MEDIUM_TERM" | "LONG_TERM") → accountTop
+        /// топ аккаунта за период ("SHORT_TERM" | "MID_TERM" | "LONG_TERM") → accountTop
         #[qinvokable]
         #[cxx_name = "loadAccountTop"]
         fn load_account_top(self: Pin<&mut Library>, range: &QString);
