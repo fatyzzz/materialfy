@@ -26,7 +26,11 @@ Page {
     // в старом бинарнике новых моделей поиска может ещё не быть
     readonly property var showsModel: Catalog.searchShows ?? null
     readonly property var episodesModel: Catalog.searchEpisodes ?? null
-    readonly property int perRow: Math.max(1, Math.floor((width - 2 * sideMargin + 20) / (168 + 20)))
+    // телефон: не меньше двух плиток в ряд (на 360 dp плитка 168 вставала одна), как на странице исполнителя
+    readonly property real tileGap: Theme.mobile ? 16 : 20
+    readonly property int perRow: Theme.mobile ? Math.max(2, Math.floor((width - 2 * sideMargin + tileGap) / (140 + tileGap)))
+                                               : Math.max(1, Math.floor((width - 2 * sideMargin + tileGap) / (168 + tileGap)))
+    readonly property real tileSize: Theme.mobile ? Math.floor((width - 2 * sideMargin - (perRow - 1) * tileGap) / perRow) : 168
 
     function followersText(n) {
         if (!(n > 0))
@@ -309,14 +313,14 @@ Page {
         Flow {
             Layout.fillWidth: true
             visible: page.all || page.type === "artists"
-            spacing: 20
+            spacing: page.tileGap
             Repeater {
                 model: Catalog.searchArtists
                 MediaTile {
                     required property int index
                     required property var model
                     visible: !page.all || index < page.perRow
-                    size: 148
+                    size: Theme.mobile ? page.tileSize : 148
                     round: true
                     placeholderIcon: "person"
                     cover: model.cover
@@ -336,13 +340,14 @@ Page {
         Flow {
             Layout.fillWidth: true
             visible: page.all || page.type === "albums"
-            spacing: 20
+            spacing: page.tileGap
             Repeater {
                 model: Catalog.searchAlbums
                 MediaTile {
                     required property int index
                     required property var model
                     visible: !page.all || index < page.perRow
+                    size: page.tileSize
                     cover: model.cover
                     title: model.title
                     subtitle: [model.artists, model.year || ""].filter(x => x).join(" · ")
@@ -362,13 +367,14 @@ Page {
         Flow {
             Layout.fillWidth: true
             visible: page.all || page.type === "playlists"
-            spacing: 20
+            spacing: page.tileGap
             Repeater {
                 model: Catalog.searchPlaylists
                 MediaTile {
                     required property int index
                     required property var model
                     visible: !page.all || index < page.perRow
+                    size: page.tileSize
                     placeholderIcon: "queue_music"
                     cover: model.cover
                     title: model.title
@@ -391,13 +397,14 @@ Page {
         Flow {
             Layout.fillWidth: true
             visible: page.all || page.type === "shows"
-            spacing: 20
+            spacing: page.tileGap
             Repeater {
                 model: page.showsModel
                 MediaTile {
                     required property int index
                     required property var model
                     visible: !page.all || index < page.perRow
+                    size: page.tileSize
                     placeholderIcon: "podcasts"
                     cover: model.cover
                     title: model.name

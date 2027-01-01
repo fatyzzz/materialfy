@@ -33,8 +33,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: root.height - root.bottomMargin - height + (root.shown ? 0 : 16)
         width: Math.min(label.implicitWidth + 48 + (actionButton.visible ? actionButton.implicitWidth + 8 : 0), root.width - 32)
-        height: 48
-        radius: root.actionText !== "" ? Theme.shape.medium : height / 2
+        // телефон: длинный текст — в две строки, а не «Materialfy неожиданно…»
+        height: Math.max(48, label.implicitHeight + 28)
+        radius: root.actionText !== "" || label.lineCount > 1 ? Theme.shape.medium : height / 2
         color: Theme.inverseSurface
         opacity: root.shown ? 1 : 0
         visible: opacity > 0
@@ -52,6 +53,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, parent.width - 48 - (actionButton.visible ? actionButton.implicitWidth : 0))
             elide: Text.ElideRight
+            wrapMode: Theme.mobile ? Text.Wrap : Text.NoWrap
+            maximumLineCount: Theme.mobile ? 2 : 1
             type: "bodyMedium"
             color: Theme.fgInverseSurface
         }

@@ -50,6 +50,8 @@ QtObject {
     // Фразы, где автозамена «компьютер → телефон» даёт «телефон виден на телефоне»: на телефоне — свой текст
     // (английский здесь, переводы — ключи "phone:<английский>" в словарях)
     readonly property var _phoneEn: ({
+        "Play a playlist or album. To play a track next, choose “Add to queue” in its menu or drag it here":
+            "Play a playlist or album. To play a track next, swipe it right in any list",
         "How this computer appears on phones and speakers": "How this phone appears on other devices and speakers",
         "How this computer appears in Spotify on your phone and other devices": "How this phone appears in Spotify on your other devices",
         "Materialfy becomes a Spotify Connect device: music plays here, and your phone sees this computer in its device list. Confirm in your browser; after that your library also goes through this sign-in, with no Web API limits.":

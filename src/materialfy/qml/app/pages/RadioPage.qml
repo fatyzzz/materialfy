@@ -46,13 +46,13 @@ TrackListPage {
         spacing: 4
         IconButton {
             icon: "refresh"
-            size: "m"
+            size: Theme.mobile ? "s" : "m"
             enabled: !Radio.loading
             onClicked: Radio.refresh()
         }
         IconButton {
             icon: "bookmark_add"
-            size: "m"
+            size: Theme.mobile ? "s" : "m"
             enabled: page.model !== null && page.model.count > 0
             onClicked: {
                 Radio.save()

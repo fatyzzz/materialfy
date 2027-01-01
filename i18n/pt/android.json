@@ -19,5 +19,6 @@
   "phone:Open Spotify on a phone or speaker and it will show up here. Or start playing music on this computer.": "Abra o Spotify em um computador ou caixa de som e ele vai aparecer aqui. Ou comece a tocar música neste celular.",
   "phone:The playing track’s cover, blurred behind the whole window as a soft colored glow": "A capa da faixa tocando, desfocada atrás da tela inteira como um brilho colorido suave",
   "App log": "Registro do app",
-  "For a bug report: what the app did at sign-in, playback and lyrics. No passwords or keys.": "Para relatar um erro: o que o app fez no login, na reprodução e nas letras. Sem senhas nem chaves."
+  "For a bug report: what the app did at sign-in, playback and lyrics. No passwords or keys.": "Para relatar um erro: o que o app fez no login, na reprodução e nas letras. Sem senhas nem chaves.",
+  "phone:Play a playlist or album. To play a track next, choose “Add to queue” in its menu or drag it here": "Toque uma playlist ou um álbum. Para ouvir uma faixa em seguida, deslize-a para a direita em qualquer lista"
 }

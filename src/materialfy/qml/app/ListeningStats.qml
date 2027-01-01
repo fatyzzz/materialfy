@@ -115,8 +115,9 @@ ColumnLayout {
                             opacity: day.today || day.modelData.seconds === 0 ? 1 : 0.55
                         }
                         HoverHandler { id: dayHover }
+                        TapHandler { id: dayTap; acceptedDevices: PointerDevice.TouchScreen }   // телефон: подпись, пока палец на столбике
                         Rectangle {
-                            visible: dayHover.hovered && day.modelData.seconds > 0
+                            visible: (dayHover.hovered || dayTap.pressed) && day.modelData.seconds > 0
                             anchors.bottom: parent.bottom
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.bottomMargin: 8
