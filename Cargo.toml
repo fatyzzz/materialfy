@@ -8,6 +8,7 @@ members = [
     "crates/sf-services",
     "crates/mf-theme",
     "crates/mf-lyrics",
+    "crates/mf-align",
     "crates/mf-local",
     "crates/mf-platform",
     "crates/mf-i18n",
