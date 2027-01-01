@@ -1,6 +1,6 @@
 //! TrackFilter { source: модель; query: "текст" } (trackfilter.py): поиск внутри списка треков.
 //! Отдаёт те же роли, что модель треков, и годится для Player.playFrom: в очередь идёт найденное.
-//! Пустой запрос (active = false) — все треки источника как есть. Правила поиска — md3_model::trackfilter.
+//! Пустой запрос и sort: "" (active = false) — все треки источника как есть. Правила поиска — md3_model::trackfilter.
 //! Изменения источника (по rowsChanged) повторяются куском или перестановкой, чтобы список не терял прокрутку.
 use std::pin::Pin;
 use std::sync::Arc;
@@ -46,6 +46,7 @@ pub mod qobject {
         #[base = QAbstractListModel]
         #[qproperty(*mut QObject, source, READ = source_object, WRITE = set_source, NOTIFY = source_changed)]
         #[qproperty(QString, query, READ, WRITE = set_query, NOTIFY = query_changed)]
+        #[qproperty(QString, sort, READ, WRITE = set_sort, NOTIFY = query_changed)]
         #[qproperty(bool, active, READ = active, NOTIFY = query_changed)]
         #[qproperty(i32, count, READ = count, NOTIFY = count_changed)]
         #[qproperty(bool, loading, READ = loading, NOTIFY = loading_changed)]
@@ -58,6 +59,8 @@ pub mod qobject {
         unsafe fn set_source(self: Pin<&mut TrackFilter>, source: *mut QObject);
         #[cxx_name = "setQuery"]
         fn set_query(self: Pin<&mut TrackFilter>, query: &QString);
+        #[cxx_name = "setSort"]
+        fn set_sort(self: Pin<&mut TrackFilter>, sort: &QString);
         #[cxx_name = "isActive"]
         fn active(self: &TrackFilter) -> bool;
         fn count(self: &TrackFilter) -> i32;
@@ -144,6 +147,8 @@ pub struct TrackFilterRust {
     model: *mut DictListModel,
     query: QString,
     words: Vec<String>,
+    /// порядок строк: "" — как в источнике, иначе trackfilter::sort_rows
+    sort: QString,
     /// строки поиска по трекам источника, пока он не менялся
     hay: Option<Vec<String>>,
     rows: Vec<Row>,
@@ -158,6 +163,7 @@ impl Default for TrackFilterRust {
             model: std::ptr::null_mut(),
             query: QString::default(),
             words: Vec::new(),
+            sort: QString::default(),
             hay: None,
             rows: Vec::new(),
             connection: None,
@@ -248,8 +254,19 @@ impl qobject::TrackFilter {
         self.refresh(items, true);
     }
 
+    fn set_sort(mut self: Pin<&mut Self>, sort: &QString) {
+        if *sort == self.rust().sort {
+            return;
+        }
+        self.as_mut().rust_mut().sort = sort.clone();
+        self.as_mut().query_changed();
+        let items = self.source_rows();
+        self.refresh(items, true);
+    }
+
+    /// Места строк — не места источника: найдено не всё или порядок другой.
     fn active(&self) -> bool {
-        !self.rust().words.is_empty()
+        !self.rust().words.is_empty() || !self.rust().sort.is_empty()
     }
 
     fn count(&self) -> i32 {
@@ -303,7 +320,7 @@ impl qobject::TrackFilter {
 
     /// _refresh из trackfilter.py.
     fn refresh(mut self: Pin<&mut Self>, items: &[Row], reset: bool) {
-        let found: Vec<Row> = if self.rust().words.is_empty() {
+        let mut found: Vec<Row> = if self.rust().words.is_empty() {
             items.to_vec()
         } else {
             let hay = self.as_mut().rust_mut().hay.take();
@@ -318,6 +335,7 @@ impl qobject::TrackFilter {
             self.as_mut().rust_mut().hay = Some(hay);
             found
         };
+        trackfilter::sort_rows(&mut found, &self.rust().sort.to_string());
         if reset {
             self.reset_rows(found);
             return;

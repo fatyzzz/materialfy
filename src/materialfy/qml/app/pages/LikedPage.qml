@@ -7,6 +7,7 @@ TrackListPage {
     title: I18n.t("Liked Songs")
     overline: I18n.t("COLLECTION")
     heroIcon: "favorite"
+    sortId: "liked"
     heroShape: "clover4"
     subtitle: Auth.state !== "signedIn" ? I18n.t("Tracks you’ve liked")
             : Library.liked.loading && Library.liked.count === 0 ? I18n.t("Loading…")

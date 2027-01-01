@@ -102,14 +102,14 @@ Item {
         { name: "local", icon: "folder_open", text: I18n.t("Local files") }
     ]
 
-    // Плейлисты и папки верхнего уровня rootlist (порядок Spotify; закреплённые — первыми, их ставит сервис).
+    // Плейлисты и папки верхнего уровня rootlist (свой порядок Spotify или, при сортировке auto, его «Недавние»; закреплённые — первыми, их ставит сервис).
     // Раскрытая папка (стрелка справа) показывает свои плейлисты и вложенные папки прямо в списке, с отступом;
     // клик по самой папке открывает её страницей (FolderPage). Раскрытые папки помнятся, пока открыто приложение.
     // Режим «Библиотека»: вместо дерева плейлистов — последние добавленные/обновлённые строки всех
     // разделов (плейлисты, альбомы, исполнители, подкасты и «Любимые»). Папок в этой сводке нет.
     readonly property bool libraryMode: Settings.sidebarLibrary === true
     readonly property var _recent: signedIn && libraryMode ? Library.recentEntries(40) : null
-    readonly property var _source: signedIn && !libraryMode ? Library.items("playlists", "all", "spotify") : null
+    readonly property var _source: signedIn && !libraryMode ? Library.items("playlists", "all", Settings.librarySort === "auto" ? "auto" : "spotify") : null
     property var playlists: []
     property var recentItems: []
     property var expandedFolders: ({})      // id папки → true

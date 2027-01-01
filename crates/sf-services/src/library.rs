@@ -22,6 +22,7 @@ use crate::data::liked::{self, LikedSongs};
 use crate::data::paged::PagedList;
 use crate::data::text::list_change;
 use crate::data::collection_session::{self, LikedFeed};
+use crate::data::library_order::{self, LibraryOrder};
 use crate::data::{known, library_cache, playlist_cache, playlist_session, podcast_session, route};
 use sf_player::engine::session_playlists::Change;
 use crate::history::HistoryService;
@@ -40,6 +41,9 @@ const MAX_SECTION_PAGES: u32 = 100;
 /// Web API (сессия не ответила вовремя, Web API под 429): пустой список без повтора — тупик.
 const AUTO_RETRIES: [std::time::Duration; 2] =
     [std::time::Duration::from_secs(15), std::time::Duration::from_secs(60)];
+
+/// Порядок Spotify перечитывается не чаще: спрашивает его каждая перестройка списка.
+const ORDER_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
@@ -214,6 +218,9 @@ struct State {
     playlists_loading: bool,
     rootlist: Option<Rootlist>,
     rootlist_loading: bool,
+    /// порядок «как в Spotify» (сортировка auto); пустой — ещё не читали
+    order: LibraryOrder,
+    order_asked: Option<std::time::Instant>,
     /// список плейлистов взят из rootlist сессии — Web API его уже не перезаписывает
     session_list: bool,
     /// что загрузилось без сессии librespot (вход раньше движка, через Web API) — повторить, когда сессия встанет
@@ -419,11 +426,33 @@ fn merge_recent(mut all: Vec<LibraryEntry>, limit: usize, pins: &[String]) -> Ve
     picked
 }
 
+/// Место строки в порядке Spotify. Тронутое здесь после его чтения — выше всего, незнакомое Spotify — в конце.
+/// Пока порядок не прочитан, остаётся последнее касание: прослушивание или добавление.
+fn auto_key(entry: &LibraryEntry, order: &LibraryOrder) -> (u8, usize, std::cmp::Reverse<String>) {
+    let touched = entry.added_at.clone().max(entry.played_at.clone());
+    match order.rank(&entry.uri) {
+        _ if touched > order.read_at => (0, 0, std::cmp::Reverse(touched)),
+        Some(rank) => (1, rank, std::cmp::Reverse(String::new())),
+        None => (2, 0, std::cmp::Reverse(touched)),
+    }
+}
+
 /// Сортировка строк экрана «Библиотека» (закреплённые — первыми в порядке закрепления).
-fn sort_entries(entries: &mut [LibraryEntry], sort: &str, pins: &[String]) {
+fn sort_entries(
+    entries: &mut [LibraryEntry],
+    sort: &str,
+    pins: &[String],
+    order: &LibraryOrder,
+    counts: &HashMap<String, usize>,
+) {
     let pin_rank = |entry: &LibraryEntry| pins.iter().position(|uri| *uri == entry.uri).unwrap_or(usize::MAX);
     let liked_first = |entry: &LibraryEntry| entry.kind != "liked";
     match sort {
+        "auto" => entries.sort_by_cached_key(|entry| (liked_first(entry), pin_rank(entry), auto_key(entry, order))),
+        "plays" => entries.sort_by_cached_key(|entry| {
+            let count = counts.get(&entry.uri).copied().unwrap_or(0);
+            (liked_first(entry), pin_rank(entry), std::cmp::Reverse((count, entry.played_at.clone())))
+        }),
         "recent" => entries.sort_by(|a, b| {
             (liked_first(a), pin_rank(a))
                 .cmp(&(liked_first(b), pin_rank(b)))
@@ -3051,7 +3080,11 @@ impl LibraryService {
     /// Строки раздела: owner — "all" | "mine" | "followed" | "collab"; sort — как Settings.librarySort.
     /// Плейлисты: сначала «Любимые треки» и закреплённые, папки rootlist как kind=folder.
     pub fn entries(&self, kind: LibraryKind, owner: &str, sort: &str) -> Vec<LibraryEntry> {
+        if sort == "auto" {
+            self.refresh_order();
+        }
         let times = self.history.context_times();
+        let counts = if sort == "plays" { self.history.context_counts() } else { HashMap::new() };
         let state = lock(&self.state);
         let mut entries = match kind {
             LibraryKind::Playlists => {
@@ -3059,7 +3092,7 @@ impl LibraryService {
                 if state.account.is_some() && matches!(owner, "all" | "mine" | "") {
                     entries.push(state.liked_entry(&times));
                 }
-                let folders_shown = matches!(owner, "all" | "") && matches!(sort, "spotify" | "");
+                let folders_shown = matches!(owner, "all" | "") && matches!(sort, "auto" | "spotify" | "");
                 let tree = state.rootlist.as_ref().map(folder_tree);
                 let mut placed: HashSet<&str> = HashSet::new();
                 if let (true, Some((root, folders))) = (folders_shown, &tree) {
@@ -3169,18 +3202,53 @@ impl LibraryService {
         for entry in &mut entries {
             entry.covers.retain(|cover| !cover.is_empty());
         }
-        sort_entries(&mut entries, sort, &state.pins);
+        sort_entries(&mut entries, sort, &state.pins, &state.order, &counts);
         entries
+    }
+
+    /// Спросить у Spotify порядок «Недавние» (фоном); готовый приходит как EntriesChanged.
+    fn refresh_order(&self) {
+        let api = self.auth.api();
+        let Some(session) = route::account_session(&api, &self.player) else { return };
+        let generation = {
+            let mut state = lock(&self.state);
+            if state.order_asked.is_some_and(|at| at.elapsed() < ORDER_TTL) {
+                return;
+            }
+            state.order_asked = Some(std::time::Instant::now());
+            state.generation
+        };
+        self.spawn(move |service| async move {
+            match library_order::recents(&api.http(), &session).await {
+                Ok(order) => {
+                    let mut state = lock(&service.state);
+                    if state.generation != generation {
+                        return;
+                    }
+                    state.order = order;
+                    drop(state);
+                    service.send([LibraryEvent::EntriesChanged]);
+                }
+                Err(error) => tracing::warn!("library order: {error:#}"),
+            }
+        });
     }
 
     /// Последние добавленные или обновлённые строки всех разделов — для боковой панели.
     /// Папки остаются в дереве плейлистов: в «последних» они только мешают.
     pub fn recent_entries(&self, limit: usize) -> Vec<LibraryEntry> {
+        let auto = self.settings.get_str(SettingKey::LibrarySort) == "auto";
         let mut all = Vec::new();
         for kind in [LibraryKind::Playlists, LibraryKind::Albums, LibraryKind::Artists, LibraryKind::Shows] {
-            all.extend(self.entries(kind, "all", "added"));
+            all.extend(self.entries(kind, "all", if auto { "auto" } else { "added" }));
         }
         let pins = self.pins();
+        if auto {
+            all.retain(|entry| entry.kind != "folder");
+            sort_entries(&mut all, "auto", &pins, &lock(&self.state).order, &HashMap::new());
+            all.truncate(limit);
+            return all;
+        }
         merge_recent(all, limit, &pins)
     }
 
@@ -3367,7 +3435,7 @@ mod tests {
             entry("playlist", "В", "spotify:playlist:c"),
             entry("liked", "Liked Songs", "spotify:user:me:collection"),
         ];
-        sort_entries(&mut entries, "alpha", &["spotify:playlist:c".to_owned()]);
+        sort_entries(&mut entries, "alpha", &["spotify:playlist:c".to_owned()], &LibraryOrder::default(), &HashMap::new());
         let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["Liked Songs", "В", "А", "Б"]);
     }
@@ -3436,9 +3504,39 @@ mod tests {
         let mut entries = vec![entry("album", "old", "a"), entry("album", "never", "b"), entry("album", "new", "c")];
         entries[0].played_at = "2026-01-01T00:00:00Z".into();
         entries[2].played_at = "2026-09-01T00:00:00Z".into();
-        sort_entries(&mut entries, "recent", &[]);
+        sort_entries(&mut entries, "recent", &[], &LibraryOrder::default(), &HashMap::new());
         let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["new", "old", "never"]);
+    }
+
+    #[test]
+    fn auto_sort_follows_spotify_until_something_newer_happens_here() {
+        let mut entries = vec![
+            entry("playlist", "unknown", "spotify:playlist:x"),
+            entry("playlist", "second", "spotify:playlist:b"),
+            entry("folder", "first", "spotify:folder:f"),
+            entry("playlist", "just played", "spotify:playlist:c"),
+        ];
+        entries[1].played_at = "2026-08-01T00:00:00Z".into();
+        entries[3].played_at = "2026-09-02T00:00:00Z".into();
+        let uris = ["spotify:user:me:folder:f", "spotify:playlist:b", "spotify:playlist:c"].map(str::to_owned);
+        let order = LibraryOrder::new(uris, "2026-09-01T00:00:00Z".into());
+        sort_entries(&mut entries, "auto", &[], &order, &HashMap::new());
+        let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["just played", "first", "second", "unknown"]);
+        // без ответа Spotify — по последнему касанию
+        sort_entries(&mut entries, "auto", &[], &LibraryOrder::default(), &HashMap::new());
+        assert_eq!(entries[0].title, "just played");
+        assert_eq!(entries[1].title, "second");
+    }
+
+    #[test]
+    fn plays_sort_counts_listens() {
+        let mut entries = vec![entry("album", "once", "a"), entry("album", "never", "b"), entry("album", "often", "c")];
+        let counts = HashMap::from([("a".to_owned(), 1), ("c".to_owned(), 7)]);
+        sort_entries(&mut entries, "plays", &[], &LibraryOrder::default(), &counts);
+        let titles: Vec<&str> = entries.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["often", "once", "never"]);
     }
 
     #[test]

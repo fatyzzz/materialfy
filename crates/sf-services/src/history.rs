@@ -279,6 +279,17 @@ impl HistoryService {
         times
     }
 
+    /// Сколько раз играли из контекста (сортировка «Чаще всего»): по истории, что хранится здесь, и недавнему Spotify.
+    pub fn context_counts(&self) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        for play in self.recent(usize::MAX) {
+            if let Some(uri) = play.context.context_uri.filter(|uri| !uri.is_empty()) {
+                *counts.entry(uri).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
     /// Сессия встала: чтение без неё повторить через неё; идущее — по его окончании.
     fn session_ready(&self) {
         let again = {

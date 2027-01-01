@@ -21,6 +21,8 @@ pub mod home_feed;
 pub mod known;
 /// дерево плейлистов аккаунта на диске: библиотека видна, пока сессия поднимается
 pub mod library_cache;
+/// порядок «Недавние» библиотеки, каким его считает Spotify
+pub mod library_order;
 /// «Любимые треки»: кэш на диске и оптимистичные намерения (перенос liked.rs)
 pub mod liked;
 /// постраничный список (перенос PagedList из model.rs)

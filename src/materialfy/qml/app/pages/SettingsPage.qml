@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Md3
 import Materialfy.Core
 import ".."
+import "../SortModes.js" as SortModes
 
 // Настройки: аккаунт и разрешения, воспроизведение, Spotify Connect, сеть, хранилище, внешний вид.
 // Каждая строка пишет в Settings сразу; прокси — черновиком формы и кнопкой «Применить».
@@ -1082,6 +1083,32 @@ Page {
             title: I18n.t("Radio on Home")
             description: I18n.t("The station scene at the top of Home. The Radio page and “Radio from this track” keep working")
             Switch { checked: Settings.homeRadioHidden !== true; onToggled: c => Settings.homeRadioHidden = !c }
+        }
+
+        SettingRow {
+            title: I18n.t("Library order")
+            description: Settings.librarySort === "auto"
+                         ? I18n.t("The order Spotify shows on your phone, with what you play on any device")
+                         : Settings.librarySort === "plays" ? I18n.t("What you listen to most comes first, by the recent plays this app knows")
+                         : I18n.t("Applies to playlists, albums, artists and podcasts")
+            MenuField {
+                implicitWidth: page.compact && !Theme.mobile ? 220 : 280
+                leadingIcon: "sort"
+                model: SortModes.library(I18n)
+                currentValue: Settings.librarySort
+                onActivated: v => Settings.librarySort = v
+            }
+        }
+        SettingRow {
+            title: I18n.t("Order inside playlists")
+            description: I18n.t("Used until you pick another order in the playlist itself. Nothing is changed on Spotify")
+            MenuField {
+                implicitWidth: page.compact && !Theme.mobile ? 220 : 280
+                leadingIcon: "sort"
+                model: SortModes.tracks(I18n)
+                currentValue: Settings.playlistSort
+                onActivated: v => Settings.playlistSort = v
+            }
         }
 
         SettingRow {
