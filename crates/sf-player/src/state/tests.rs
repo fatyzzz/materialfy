@@ -2311,6 +2311,43 @@ fn another_devices_shuffle_is_adopted_unless_ours_is_fresh() {
     assert!(core.shuffle_wanted);
 }
 
+#[test]
+fn shuffle_changed_elsewhere_right_after_ours_wins_once_ours_settled() {
+    let mut core = headless();
+    core.local_ready = false;
+    core.remote = Some(remote_snapshot("phone", "spotify:track:a", true));
+    core.set_shuffle(true);
+    // телефон выключил сразу после нас: пока наше в пути — держим своё
+    core.remote.as_mut().unwrap().state.shuffle = false;
+    core.adopt_shuffle();
+    assert!(core.shuffle_wanted);
+    core.shuffle_set_at = Some(Instant::now() - Duration::from_secs(6));
+    core.adopt_shuffle();
+    assert!(!core.shuffle_wanted);
+}
+
+#[test]
+fn this_computers_published_shuffle_is_the_one_shown() {
+    let mut core = headless();
+    core.local_ready = true;
+    core.local.connected = true;
+    core.shuffle_wanted = true;
+    // ничего не играет: запомненный режим остаётся для следующего запуска
+    core.adopt_shuffle();
+    assert!(core.shuffle_wanted);
+    core.local.playback = Playback::Playing;
+    core.local.track = Some(LocalTrack { uri: "spotify:track:a".into(), ..Default::default() });
+    core.adopt_shuffle();
+    assert!(!core.shuffle_wanted);
+}
+
+#[test]
+fn a_single_song_keeps_shuffle_on() {
+    let one = PlayRequest::tracks(vec!["spotify:track:a".into()]);
+    assert_eq!(local_load(&one, true).shuffle, Some(true));
+    assert_eq!(local_load(&one, false).shuffle, None);
+}
+
 // ---- Контекст и история ----------------------------------------------------------------------------
 
 #[test]

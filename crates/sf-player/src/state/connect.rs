@@ -995,9 +995,8 @@ pub(crate) fn play_body(request: &PlayRequest, shuffle: bool) -> Option<Value> {
     if request.position_ms > 0 {
         options.insert("seek_to".into(), json!(request.position_ms));
     }
-    if shuffle {
-        options.insert("player_options_override".into(), json!({ "shuffling_context": true }));
-    }
+    // и выключенный тоже: иначе устройство оставит свой прежний режим
+    options.insert("player_options_override".into(), json!({ "shuffling_context": shuffle }));
     Some(command(
         "play",
         json!({
@@ -1294,7 +1293,7 @@ mod tests {
         assert_eq!(command["options"]["seek_to"], 5000);
         assert_eq!(command["options"]["player_options_override"]["shuffling_context"], true);
         let indexed = play_body(&PlayRequest::context("spotify:playlist:p").starting_at_index(3), false).unwrap();
-        assert_eq!(indexed["command"]["options"], json!({ "skip_to": { "track_index": 3 } }));
+        assert_eq!(indexed["command"]["options"], json!({ "skip_to": { "track_index": 3 }, "player_options_override": { "shuffling_context": false } }));
     }
 
     #[test]
@@ -1306,7 +1305,7 @@ mod tests {
         assert_eq!(command["options"]["skip_to"]["track_index"], 1);
         let single = play_body(&PlayRequest::context("spotify:track:solo"), false).unwrap();
         assert_eq!(single["command"]["context"]["pages"][0]["tracks"], json!([{ "uri": "spotify:track:solo" }]));
-        assert_eq!(single["command"]["options"], json!({}));
+        assert_eq!(single["command"]["options"], json!({ "player_options_override": { "shuffling_context": false } }));
         assert_eq!(play_body(&PlayRequest::default(), false), None);
     }
 }
