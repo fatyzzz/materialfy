@@ -21,6 +21,9 @@ public final class MobileBridge
 
     private MobileBridge() {}
 
+    // Qt в этом процессе уже запущен (активностью или EngineService): второй раз в том же процессе он не стартует
+    static boolean engineStarted;
+
     // Регистрирует cpp/mobile.cpp (register_natives)
     public static native void onMediaCommand(String command, long arg);
 
@@ -38,13 +41,18 @@ public final class MobileBridge
     }
 
     // Из Java-кода: команда в приложение. Нативная часть грузится вместе с активностью; если плеер системы
-    // нажал кнопку раньше (процесс поднят ради MediaBrowser), команды некому принять — не падаем
+    // нажал кнопку раньше (процесс поднят ради MediaBrowser), «играть» поднимает движок без экрана
     static void send(String command, long arg)
     {
+        if ("pause".equals(command))
+            PlaybackService.cancelResume();
         try {
             onMediaCommand(command, arg);
         } catch (UnsatisfiedLinkError e) {
-            android.util.Log.w("materialfy", "media command before the app started: " + command);
+            if ("play".equals(command) || "toggle".equals(command))
+                PlaybackService.resumeWithoutScreen(PlayerSession.context());
+            else
+                android.util.Log.w("materialfy", "media command before the app started: " + command);
         }
     }
 
@@ -100,6 +108,9 @@ public final class MobileBridge
     {
         PlaybackService.setLiked(liked);
     }
+
+    // Процесс запущен, чтобы продолжить музыку: с какой позиции (см. LastPlayed), -1 — нет. Ответ — один раз
+    public static long takeResume(Context context) { return LastPlayed.takeResume(context.getApplicationContext()); }
 
     // Громкость другого устройства Connect в процентах; -1 — играет этот телефон
     public static void setRemoteVolume(int percent, boolean adjustable)

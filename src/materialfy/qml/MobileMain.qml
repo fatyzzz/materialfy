@@ -85,84 +85,11 @@ Window {
     }
     Component.onCompleted: {
         MobileShell.setSystemBars(!Theme.dark)
-        MobileShell.setMediaLiked(_mediaLiked)
     }
 
     // ---- Плеер → уведомление и экран блокировки; их кнопки → плеер ----
-    // сердце в карточке плеера системы — как на мини-плеере
-    readonly property bool _mediaLiked: Library.savedRevision >= 0 && Player.uri !== "" && Library.isSaved(Player.uri)
-    on_MediaLikedChanged: MobileShell.setMediaLiked(_mediaLiked)
-    function syncMedia() {
-        const cover = Player.coverFile !== "" ? Player.coverFile : (Player.coverLarge !== "" ? Player.coverLarge : Player.cover)
-        MobileShell.updateMedia(Player.title, Player.artist, Player.album, cover, Player.durationMs, Player.positionMs,
-                                Player.playing, Player.hasTrack, Player.hasTrack, Player.hasTrack, Player.isLocal === true,
-                                Player.playing && !Player.narrating && !Player.buffering)
-    }
-    // Играет другое устройство: кнопки громкости телефона меняют его громкость
-    function _syncRemoteVolume() {
-        MobileShell.setRemoteVolume(Player.remote === true ? Math.round(Player.volume * 100) : -1, Player.canSetVolume !== false)
-    }
-    // Сигналы плеера приходят пачкой (трек, состояние, позиция) — одно обновление на пачку. Qt.callLater, а не
-    // Timer: таймеры QML идут от отрисовки и в фоне (окно не показано) не срабатывают — уведомление застывало
-    function _queueMediaSync() { Qt.callLater(win.syncMedia) }
-    Connections {
-        target: Player
-        function onTrackChanged() {
-            win._queueMediaSync()
-            win._askMediaCanvas()
-        }
-        function onStateChanged() { win._queueMediaSync() }
-        function onCoverFileChanged() { win._queueMediaSync() }
-        function onDeviceChanged() {
-            win._queueMediaSync()
-            win._syncRemoteVolume()
-        }
-        function onVolumeChanged() { win._syncRemoteVolume() }
-        // позицию система продолжает сама; обновляем после перемотки (скачок больше 2 с от ожидаемой)
-        // и когда длительность пришла позже трека (без неё у карточки плеера нет полоски)
-        property real _at: 0
-        property real _pos: 0
-        property int _duration: 0
-        function onPositionChanged() {
-            const now = Date.now()
-            const expected = _pos + (Player.playing && !Player.narrating && !Player.buffering ? now - _at : 0)
-            if (Math.abs(Player.positionMs - expected) > 2000 || Player.durationMs !== _duration)
-                win._queueMediaSync()
-            _at = now
-            _pos = Player.positionMs
-            _duration = Player.durationMs
-        }
-    }
-    Connections {
-        target: MobileShell
-        function onMediaCommand(command, arg) {
-            switch (command) {
-            case "play": Player.play(); break
-            case "pause": Player.pause(); break
-            case "toggle": Player.togglePlay(); break
-            case "next": Player.next(); break
-            case "previous": Player.previous(); break
-            case "seek": Player.seekMs(arg); break
-            case "volume": Player.volume = arg / 100; break
-            case "stop": Player.pause(); break
-            case "back": win.goBack(); break     // «Назад» системы (MaterialfyActivity)
-            case "like": if (Player.uri !== "") Library.toggleSaved(Player.uri); break   // сердце карточки плеера
-            }
-        }
-    }
-
-    // Фон уведомления «Canvas»: ссылку на видео трека спрашиваем только в этом режиме, кадр берёт Java-часть
-    readonly property bool _canvasBackground: MobileShell.android && MobileShell.mediaBackground === "canvas"
-    property string _canvasFor: ""
-    on_CanvasBackgroundChanged: { _canvasFor = ""; _askMediaCanvas() }
-    function _askMediaCanvas() {
-        const id = _canvasBackground && !Player.isEpisode ? Player.trackId : ""
-        if (id === _canvasFor)
-            return
-        _canvasFor = id
-        MobileShell.setMediaCanvas("")
-        if (id !== "")
-            Catalog.requestCanvas(id)
+    MediaSync {
+        onBackRequested: win.goBack()     // «Назад» системы (MaterialfyActivity)
     }
 
     // Вход в браузере: на время ожидания ответа процесс держит короткий foreground-сервис (иначе Android может
@@ -436,10 +363,6 @@ Window {
         // наведения на телефоне нет — карточка исполнителя не нужна
         function onPreviewRequested(id, x, y, w) {}
         function onPreviewCancelled() {}
-        function onCanvasReady(trackId, url) {
-            if (win._canvasBackground && trackId === win._canvasFor)
-                MobileShell.setMediaCanvas(url)
-        }
         function onChooseArtist(refs) {
             artistMenu.refs = refs
             artistMenu.open(refs.map(r => ({ text: r.name, icon: "person" })), Qt.point(0, 0))

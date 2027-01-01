@@ -8,6 +8,8 @@ pub struct Cli {
     pub gallery: bool,
     /// --mobile: раскладка телефона (MobileMain.qml) на десктопе; на Android — всегда
     pub mobile: bool,
+    /// --headless: плеер без окна (Headless.qml) — EngineService на Android
+    pub headless: bool,
     /// --qml FILE: загрузить произвольный QML
     pub qml: Option<PathBuf>,
     /// --screenshot PNG: сохранить снимок окна и выйти
@@ -81,6 +83,7 @@ enum Opt {
     DebugWheel,
     DebugFps,
     Mobile,
+    Headless,
     Size,
     ConfigDir,
     Set,
@@ -99,6 +102,7 @@ const OPTIONS: &[(&str, Opt, bool)] = &[
     ("--debug-wheel", Opt::DebugWheel, false),
     ("--debug-fps", Opt::DebugFps, false),
     ("--mobile", Opt::Mobile, false),
+    ("--headless", Opt::Headless, false),
     ("--size", Opt::Size, true),
     ("--config-dir", Opt::ConfigDir, true),
     ("--set", Opt::Set, true),
@@ -106,8 +110,8 @@ const OPTIONS: &[(&str, Opt, bool)] = &[
 ];
 
 const USAGE: &str = "usage: materialfy [-h] [--gallery] [--qml FILE] [--screenshot PNG] [--delay DELAY] [--seed-image PATH]
-               [--light] [--offline] [--new-instance] [--debug-wheel] [--debug-fps] [--mobile] [--size SIZE]
-               [--config-dir DIR] [--set KEY=VALUE]";
+               [--light] [--offline] [--new-instance] [--debug-wheel] [--debug-fps] [--mobile] [--headless]
+               [--size SIZE] [--config-dir DIR] [--set KEY=VALUE]";
 
 const HELP: &str = "
 options:
@@ -123,6 +127,7 @@ options:
   --debug-wheel      печатать сырые события колеса мыши
   --debug-fps        счётчик кадров в углу окна
   --mobile           раскладка телефона (как в сборке для Android)
+  --headless         плеер без окна (сервис на Android)
   --size SIZE        размер окна, ШxВ (по умолчанию — из настроек)
   --config-dir DIR   каталог настроек (для --screenshot по умолчанию временный, чтобы не трогать настоящие)
   --set KEY=VALUE    начальное свойство корневого окна (число или строка)";
@@ -214,6 +219,7 @@ impl Cli {
                 Opt::DebugWheel => cli.debug_wheel = true,
                 Opt::DebugFps => cli.debug_fps = true,
                 Opt::Mobile => cli.mobile = true,
+                Opt::Headless => cli.headless = true,
                 Opt::Size => match parse_size(&value) {
                     Some(size) => cli.size = Some(size),
                     None => fail(&format!("argument --size: expected WxH, got '{value}'")),

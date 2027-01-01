@@ -23,6 +23,13 @@
 #include <QtCore/QJniObject>
 #include <QtCore/qcoreapplication_platform.h>
 #include <jni.h>
+
+// Из private/qjnihelpers_p.h (так же их зовёт QAndroidService)
+namespace QtAndroidPrivate {
+class OnBindListener;
+Q_CORE_EXPORT int acuqireServiceSetup(int flags);
+Q_CORE_EXPORT void setOnBindListener(OnBindListener* listener);
+}
 #endif
 
 namespace mf {
@@ -437,6 +444,19 @@ MobileShell::setMediaLiked(bool liked)
 #endif
 }
 
+qint64
+MobileShell::takeResume()
+{
+#if defined(Q_OS_ANDROID)
+  const jlong position = QJniObject::callStaticMethod<jlong>(
+    BRIDGE, "takeResume", "(Landroid/content/Context;)J", context_object().object());
+  QJniEnvironment env;
+  return env.checkAndClearExceptions() ? -1 : position;
+#else
+  return -1;
+#endif
+}
+
 void
 MobileShell::setRemoteVolume(int percent, bool adjustable)
 {
@@ -594,6 +614,17 @@ android_prepare_assets(const QString& version)
 #else
   Q_UNUSED(version)
   return {};
+#endif
+}
+
+void
+android_release_service_start()
+{
+#if defined(Q_OS_ANDROID)
+  // QtServiceBase держит главный поток, пока приложение не назовёт обработчик onBind (это делает QAndroidService, а
+  // он без графики). Платформе QApplication нужен этот же поток (буфер обмена) — без вызова они ждут друг друга
+  QtAndroidPrivate::acuqireServiceSetup(0);
+  QtAndroidPrivate::setOnBindListener(nullptr);
 #endif
 }
 

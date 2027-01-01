@@ -22,7 +22,12 @@ public class MaterialfyActivity extends QtActivity
     @Override
     public void onCreate(Bundle savedInstanceState)
     {
+        // Музыка играла без экрана (смахнули из недавних, EngineService): Qt не умеет цеплять новую активность к
+        // работающему приложению и перезапускает процесс — новый должен продолжить трек
+        if (MobileBridge.engineStarted && PlaybackService.playsHere())
+            LastPlayed.askResume(this, PlaybackService.position());
         super.onCreate(savedInstanceState);
+        MobileBridge.engineStarted = true;
         lastFontScale = getResources().getConfiguration().fontScale;
         Window window = getWindow();
         // Интерфейс рисуется под системными панелями (отступы — SafeArea в QML)
@@ -110,6 +115,10 @@ public class MaterialfyActivity extends QtActivity
     protected void onDestroy()
     {
         unregisterBack();
+        // Смахнули из недавних, а музыка играет: QtActivityBase.onDestroy завершает процесс, если активность не
+        // пересоздаётся. Этот вызов — его собственный признак пересоздания: процесс и плеер остаются жить в сервисе
+        if (PlaybackService.playsHere())
+            onRetainNonConfigurationInstance();
         // Активность закрыта, а процесс живёт (музыка играет в сервисе) — ссылку отпускаем
         MobileBridge.detach(this);
         super.onDestroy();

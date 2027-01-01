@@ -5,9 +5,12 @@
 package org.materialfy;
 
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Bundle;
 
 final class PlayerSession
@@ -16,6 +19,7 @@ final class PlayerSession
     static final String ACTION_LIKE = "org.materialfy.LIKE";
 
     private static MediaSession session;
+    private static Context app;
 
     private PlayerSession() {}
 
@@ -23,7 +27,7 @@ final class PlayerSession
     {
         if (session != null)
             return session;
-        Context app = context.getApplicationContext();
+        app = context.getApplicationContext();
         session = new MediaSession(app, "Materialfy");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { MobileBridge.send("play", 0); }
@@ -42,9 +46,18 @@ final class PlayerSession
                           .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         session.setSessionActivity(
             PendingIntent.getActivity(app, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        // до первого трека: «играть» доступно, если есть что продолжить (карточка плеера системы после перезапуска)
+        session.setPlaybackState(new PlaybackState.Builder()
+                                     .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PLAY_PAUSE)
+                                     .setState(PlaybackState.STATE_NONE, 0, 0f)
+                                     .build());
+        if (Build.VERSION.SDK_INT >= 31)
+            session.setMediaButtonBroadcastReceiver(new ComponentName(app, MediaButtonReceiver.class));
         session.setActive(true);
         return session;
     }
+
+    static synchronized Context context() { return app; }
 
     // уже созданная (или null) — без создания
     static synchronized MediaSession peek()

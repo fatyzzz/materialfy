@@ -365,6 +365,9 @@ pub fn run(cli: Cli) -> i32 {
 
     ffi::app_set_names(&qstr("Materialfy"), &qstr("materialfy"), &qstr("materialfy"));
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    if cli.headless {
+        ffi::android_release_service_start();
+    }
     ffi::app_create(&args);
     if ffi::is_android() {
         prepare_android();
@@ -462,6 +465,8 @@ fn run_engine(cli: &Cli, rt: &tokio::runtime::Runtime, services: &Services) -> i
         Some(file) => absolute(file),
         None => qml_dir().join(if cli.gallery {
             "gallery/Gallery.qml"
+        } else if cli.headless {
+            "Headless.qml"
         } else if cli.mobile {
             "MobileMain.qml"
         } else {
@@ -489,8 +494,9 @@ fn run_engine(cli: &Cli, rt: &tokio::runtime::Runtime, services: &Services) -> i
 
     // SAFETY: root — живой корневой объект движка, всё в GUI-потоке
     unsafe {
-        if ffi::object_has_property(root, &qstr("trayWanted")) {
-            // Главное окно может прятаться в трей — выход решает оно само (Main.qml, onClosing), а не Qt
+        if ffi::object_has_property(root, &qstr("trayWanted")) || ffi::is_android() {
+            // Главное окно может прятаться в трей — выход решает оно само (Main.qml, onClosing), а не Qt.
+            // Android: музыка играет и без активности, процесс завершает система
             ffi::app_set_quit_on_last_window_closed(false);
         }
         ffi::set_main_window(root);

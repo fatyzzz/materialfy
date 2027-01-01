@@ -62,6 +62,7 @@ pub mod ffi {
         include!("mobile.h");
         fn is_android() -> bool;
         fn android_prepare_assets(version: &QString) -> QString;
+        fn android_release_service_start();
         fn android_java_vm() -> usize;
         fn android_context() -> usize;
         fn open_url_external(url: &QString);
