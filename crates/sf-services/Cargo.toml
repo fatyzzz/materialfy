@@ -30,3 +30,5 @@ reqwest.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 fastframe-now-playing.workspace = true
+# статус в Discord (extra::discord)
+discord-rich-presence = "1.2"

@@ -1707,6 +1707,12 @@ Page {
         }
         SettingRow {
             visible: !Theme.mobile
+            title: I18n.t("Show in Discord")
+            description: I18n.t("While a song plays, your Discord status shows its title, artist, album and cover")
+            Switch { checked: Settings.discordStatus; onToggled: c => Settings.discordStatus = c }
+        }
+        SettingRow {
+            visible: !Theme.mobile
             title: I18n.t("Output device")
             description: I18n.t("Where this computer’s audio goes")
             MenuField {

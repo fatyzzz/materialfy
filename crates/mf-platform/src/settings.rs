@@ -132,6 +132,8 @@ pub enum SettingKey {
     DjVoice,
     /// сообщать Spotify о прослушиваниях на этом ПК (gabo RawCoreStream), как официальный клиент; по умолчанию выкл.
     ReportPlays,
+    /// Статус «Слушает …» в Discord
+    DiscordStatus,
     /// папки с локальной музыкой (страница «Локальные файлы»), JSON-массив путей — get_path_list/set_string_list.
     /// Имя ключа прежнее (localMusicFolder): старое значение — одна папка строкой — читается как список из одной
     LocalMusicFolders,
@@ -207,7 +209,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 96] = [
+    pub const ALL: [SettingKey; 97] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -273,6 +275,7 @@ impl SettingKey {
         SettingKey::Crossfade,
         SettingKey::DjVoice,
         SettingKey::ReportPlays,
+        SettingKey::DiscordStatus,
         SettingKey::LocalMusicFolders,
         SettingKey::DeviceName,
         SettingKey::WebClientId,
@@ -375,6 +378,7 @@ impl SettingKey {
             Crossfade => "crossfade",
             DjVoice => "djVoice",
             ReportPlays => "reportPlays",
+            DiscordStatus => "discordStatus",
             LocalMusicFolders => "localMusicFolder",
             DeviceName => "deviceName",
             WebClientId => "webClientId",
@@ -491,6 +495,7 @@ impl SettingKey {
             Crossfade => Int(0),
             DjVoice => Bool(true),
             ReportPlays => Bool(false),
+            DiscordStatus => Bool(false),
             LocalMusicFolders => Str(String::new()),
             DeviceName => Str(String::new()),
             WebClientId => Str(String::new()),
@@ -1288,7 +1293,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 96);
+        assert_eq!(SettingKey::ALL.len(), 97);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());
@@ -1655,7 +1660,7 @@ mod tests {
             "librarySort", "homeHidden", "homeRadioHidden", "sidebarLibrary", "bitrate", "normalisation", "gapless", "autoplay", "volume", "audioDevice",
             "audioCache", "audioCacheMb", "playbackAuthorized", "deviceName", "webClientId", "apiLimitTipDismissed", "proxyMode", "proxyHost",
             "proxyPort", "proxyUsername", "coversBypassProxy", "pins", "hiddenTracks", "radioSeeds", "language", "uiScale", "autoUpdateCheck",
-            "updateChannel", "skippedVersion", "reportPlays",
+            "updateChannel", "skippedVersion", "reportPlays", "discordStatus",
         ] {
             assert!(names.contains(&name), "{name}");
         }

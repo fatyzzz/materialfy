@@ -156,14 +156,14 @@ pub fn start_media_controls(
     requests: broadcast::Sender<AppRequest>,
 ) -> Option<MediaStop> {
     // громкость из панели идёт в плеер; в настройки её пишет мост Player по volumeChanged
-    let _ = settings;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
+        crate::extra::discord::start(rt, settings, player.clone(), files.clone());
         crate::extra::media::start(rt, player, files, requests).map(|media| MediaStop { media })
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        let _ = (rt, player, files, requests);
+        let _ = (rt, settings, player, files, requests);
         None
     }
 }
