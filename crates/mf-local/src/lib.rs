@@ -16,6 +16,9 @@ use lofty::picture::PictureType;
 use lofty::tag::Accessor;
 use serde::{Deserialize, Serialize};
 
+pub mod matching;
+pub use matching::LocalRef;
+
 /// Только то, что умеет декодировать плеер (mp3, flac, ogg/vorbis)
 const EXTENSIONS: [&str; 4] = ["mp3", "flac", "ogg", "oga"];
 /// Сторона квадрата обложки в кэше: строка списка рисует её в 48 px, запас под HiDPI

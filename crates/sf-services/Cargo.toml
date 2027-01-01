@@ -12,6 +12,7 @@ md3-model.workspace = true
 sf-auth.workspace = true
 sf-api.workspace = true
 sf-player.workspace = true
+mf-local.workspace = true
 mf-lyrics.workspace = true
 mf-platform.workspace = true
 tokio.workspace = true

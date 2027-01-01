@@ -299,14 +299,21 @@ fn now_seconds() -> i64 {
 fn playlist_row(item: &models::PlaylistItem, collaborative: bool) -> Option<TrackItem> {
     let playable = item.playable()?;
     let mut row = match playable {
-        models::PlayableItem::Track(track) if track.is_local || item.is_local => TrackItem {
-            title: track.name.clone(),
-            artists: track.artist_names(),
-            uri: track.uri.clone(),
-            duration_ms: i64::from(track.duration_ms),
-            available: false,
-            ..Default::default()
-        },
+        models::PlayableItem::Track(track) if track.is_local || item.is_local => {
+            // the URI is the one sure record of the file's tags; the names read
+            // from it over the session can still be form-encoded ("A+%2B1")
+            let named = mf_local::LocalRef::parse(&track.uri);
+            TrackItem {
+                title: named.as_ref().map_or_else(|| track.name.clone(), |named| named.title.clone()),
+                artists: named.as_ref().map_or_else(|| track.artist_names(), |named| named.artist.clone()),
+                album: named.map(|named| named.album).unwrap_or_default(),
+                uri: track.uri.clone(),
+                duration_ms: i64::from(track.duration_ms),
+                // the app checks for the file on this computer and enables the row
+                available: false,
+                ..Default::default()
+            }
+        }
         other => map::playable_item(other)?,
     };
     row.added_at = item.added_at.clone().unwrap_or_default();
